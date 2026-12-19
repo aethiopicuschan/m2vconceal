@@ -1,0 +1,269 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+env:
+  # Every module is checked on its own; the repository never uses a go.work file.
+  GOWORK: "off"
+
+jobs:
+  # =========================================================
+  # 1. Analyze diff
+  # =========================================================
+  changes:
+    runs-on: ubuntu-slim
+    timeout-minutes: 3
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+      python: ${{ steps.filter.outputs.python }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Patterns start with "**/" so that the nested training module is matched too.
+      - id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            go:
+              - '**/*.go'
+              - '**/go.mod'
+              - '**/go.sum'
+              - '.goimportsruler.json'
+              - '.purego.yaml'
+              - '.github/workflows/ci.yaml'
+              - 'training/**'
+            python:
+              - 'training/**/*.py'
+              - 'training/requirements.txt'
+              - '.github/workflows/ci.yaml'
+
+  # =========================================================
+  # 2. Repository hygiene (always)
+  # =========================================================
+  hygiene:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+
+    steps:
+      # The full history is needed so that gitleaks scans every commit.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # ---- typos
+      - uses: crate-ci/typos@v1.39.2
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # ---- gitleaks (built from source; no license-gated action)
+      - name: Install gitleaks
+        run: go install github.com/zricethezav/gitleaks/v8@v8.30.1
+
+      - name: gitleaks (git history)
+        run: gitleaks git --no-banner --redact -v .
+
+  # =========================================================
+  # 3. Fast Go (per module)
+  # =========================================================
+  fast-go:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    name: Fast Go (${{ matrix.module }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        module:
+          - "."
+          - training
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+          cache: true
+
+      - name: Install Go tools
+        run: |
+          command -v staticcheck >/dev/null || \
+            go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
+
+      # ---- gofmt (walks the whole repository, so it runs once)
+      - name: gofmt
+        if: matrix.module == '.'
+        run: |
+          test -z "$(gofmt -l .)"
+
+      # ---- Go Imports Ruler (walks the whole repository, so it runs once)
+      - name: Go Imports Ruler Check
+        if: matrix.module == '.'
+        uses: aethiopicuschan/goimportsruler@v1.1.1
+        with:
+          args: "."
+
+      # ---- staticcheck
+      - name: staticcheck
+        run: |
+          staticcheck ./...
+
+      # ---- go vet
+      - name: go vet
+        run: go vet ./...
+
+      # ---- go build
+      - name: go build
+        run: go build ./...
+
+      # ---- purego
+      # purego-lint looks for .purego.yaml only up to the module root,
+      # so the nested module is pointed at the shared one.
+      - name: purego
+        uses: aethiopicuschan/purego-lint@v1
+        with:
+          working-directory: ${{ matrix.module }}
+          config: ${{ matrix.module == '.' && '.purego.yaml' || '../.purego.yaml' }}
+
+      # ---- Go fix
+      - name: Go fix check
+        run: |
+          go fix -diff ./...
+
+      # ---- Go mod tidy
+      - name: Go mod tidy check
+        run: go mod tidy -diff
+
+      # ---- Go mod verify
+      - name: Go mod verify check
+        run: go mod verify
+
+  # =========================================================
+  # 4. Go test (only if lint passed)
+  # =========================================================
+  go-test:
+    needs: [changes, fast-go]
+    if: needs.changes.outputs.go == 'true'
+    name: Go test (${{ matrix.module }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - module: "."
+            flag: root
+          - module: training
+            flag: training
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+          cache: true
+
+      - run: go test -coverprofile=coverage.txt ./...
+
+      - name: Upload coverage reports to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ${{ matrix.module }}/coverage.txt
+          flags: ${{ matrix.flag }}
+          disable_search: true
+
+  # =========================================================
+  # 5. CGO-free build (per module and target)
+  # =========================================================
+  cgo-free-build:
+    # "needs" must list changes directly: the needs context only holds direct dependencies.
+    needs: [changes, go-test]
+    if: needs.changes.outputs.go == 'true'
+    name: CGO-free build (${{ matrix.module }} ${{ matrix.target.goos }}/${{ matrix.target.goarch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        module:
+          - "."
+          - training
+        target:
+          - goos: linux
+            goarch: amd64
+          - goos: windows
+            goarch: amd64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+          cache: true
+
+      - name: Build all packages without CGO
+        run: go build ./...
+        env:
+          CGO_ENABLED: 0
+          GOOS: ${{ matrix.target.goos }}
+          GOARCH: ${{ matrix.target.goarch }}
+
+  # =========================================================
+  # 6. Python (syntax only; the training dependencies are not installed)
+  # =========================================================
+  python:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Byte-compile the training package
+        run: python -m compileall -q training/m2vconceal_train

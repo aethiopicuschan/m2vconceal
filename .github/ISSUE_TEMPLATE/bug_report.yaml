@@ -1,0 +1,128 @@
+name: Bug report
+description: Report a defect or behaviour that differs from what you expected
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. Please fill in as much as you can; it makes the investigation easier.
+
+        **Do not attach recorded TS files, or frames and screenshots taken from them.** Broadcast content is copyrighted, so please do not upload it to issues.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Briefly describe what happened.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the code, commands and options you used.
+      placeholder: |
+        1. Call `Estimate` for every picture of a stream, in decode order
+        2. Inspect the result for picture ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: If there is an error message, paste it into the "Logs and output" field below.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: m2vconceal version
+      description: The module version or commit you use (see `go list -m github.com/aethiopicuschan/m2vconceal`).
+      placeholder: v1.0.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: usage
+    attributes:
+      label: How do you use m2vconceal?
+      options:
+        - Directly as a Go library
+        - Through tsfixer
+        - Training tools in this repository
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: go_version
+    attributes:
+      label: Go version
+      description: The output of `go version`.
+      placeholder: go version go1.27.4 linux/amd64
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: OS
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: os_version
+    attributes:
+      label: OS version
+      placeholder: Windows 11 24H2 / macOS 15.2 / Ubuntu 24.04, etc.
+
+  - type: dropdown
+    id: arch
+    attributes:
+      label: Architecture
+      options:
+        - amd64 (x86_64)
+        - arm64
+        - Other / unknown
+    validations:
+      required: true
+
+  - type: textarea
+    id: ts_info
+    attributes:
+      label: About the TS file
+      description: As far as you know, describe the broadcast type, the recording software and tuner, and where and how many drops occurred.
+      placeholder: |
+        - Broadcast: terrestrial / BS / CS
+        - Recording software: EDCB, etc.
+        - Tuner:
+        - Number and position of drops:
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and output
+      description: Paste the output or error messages. They are formatted as a code block automatically.
+      render: shell
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional information
+      description: Anything else that might help.

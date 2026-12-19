@@ -1,0 +1,19 @@
+# Pinned versions of the training environment (Python 3.12).
+# Install into a virtual environment outside the repository, for example:
+#   python3.12 -m venv ~/tmp/m2vconceal-venv
+#   ~/tmp/m2vconceal-venv/bin/python -m pip install -r training/requirements.txt
+#
+# The labels depend on the decoder: av 19.1.0 bundles libavcodec 63.24.100.
+# Do not add opencv-python: it ships its own FFmpeg libraries, so importing cv2
+# in a process that also imports av loads libavdevice twice, and the duplicate
+# Objective-C classes clash on macOS.
+av==19.1.0
+numpy==2.5.5
+scipy==1.18.1
+torch==2.15.0
+pillow==13.0.0
+matplotlib==3.11.2
+scikit-image==0.26.0
+lpips==0.1.4
+# Required by lpips; pinned to the version that matches torch.
+torchvision==0.29.2

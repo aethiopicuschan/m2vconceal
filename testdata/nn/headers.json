@@ -1,0 +1,462 @@
+{
+ "format": "m2vconceal nn headers 1",
+ "generator": "training/m2vconceal_train/gen_nn_fixtures.py",
+ "values": 617,
+ "cases": [
+  {
+   "name": "valid",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": true
+  },
+  {
+   "name": "valid, other key order and spaces",
+   "header": "{\n \"meta\": {\n  \"data\": \"header cases\"\n },\n \"tensors\": [\n  {\n   \"name\": \"film.0.weight\",\n   \"shape\": [\n    32,\n    2\n   ]\n  },\n  {\n   \"name\": \"film.0.bias\",\n   \"shape\": [\n    32\n   ]\n  },\n  {\n   \"name\": \"film.2.weight\",\n   \"shape\": [\n    10,\n    32\n   ]\n  },\n  {\n   \"name\": \"film.2.bias\",\n   \"shape\": [\n    10\n   ]\n  },\n  {\n   \"name\": \"stem.weight\",\n   \"shape\": [\n    5,\n    3\n   ]\n  },\n  {\n   \"name\": \"stem.bias\",\n   \"shape\": [\n    5\n   ]\n  },\n  {\n   \"name\": \"blocks.0.dw.weight\",\n   \"shape\": [\n    5,\n    1,\n    3,\n    3\n   ]\n  },\n  {\n   \"name\": \"blocks.0.dw.bias\",\n   \"shape\": [\n    5\n   ]\n  },\n  {\n   \"name\": \"blocks.0.pw.weight\",\n   \"shape\": [\n    5,\n    5\n   ]\n  },\n  {\n   \"name\": \"blocks.0.pw.bias\",\n   \"shape\": [\n    5\n   ]\n  },\n  {\n   \"name\": \"blocks.1.dw.weight\",\n   \"shape\": [\n    5,\n    1,\n    3,\n    3\n   ]\n  },\n  {\n   \"name\": \"blocks.1.dw.bias\",\n   \"shape\": [\n    5\n   ]\n  },\n  {\n   \"name\": \"blocks.1.pw.weight\",\n   \"shape\": [\n    5,\n    5\n   ]\n  },\n  {\n   \"name\": \"blocks.1.pw.bias\",\n   \"shape\": [\n    5\n   ]\n  },\n  {\n   \"name\": \"head.weight\",\n   \"shape\": [\n    1,\n    10\n   ]\n  },\n  {\n   \"name\": \"head.bias\",\n   \"shape\": [\n    1\n   ]\n  }\n ],\n \"label_threshold\": 8,\n \"threshold\": 0.5,\n \"dilations\": [\n  1,\n  2\n ],\n \"width\": 5,\n \"scalars\": 2,\n \"channels\": 3,\n \"feature_schema\": 1,\n \"model\": \"A\"\n}",
+   "valid": true
+  },
+  {
+   "name": "valid integer thresholds",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":1,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": true
+  },
+  {
+   "name": "valid zero label threshold",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":0,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": true
+  },
+  {
+   "name": "valid largest dilation",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[65536,1],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": true
+  },
+  {
+   "name": "valid largest feature schema",
+   "header": "{\"model\":\"A\",\"feature_schema\":2147483647,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": true
+  },
+  {
+   "name": "valid empty meta",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{}}",
+   "valid": true
+  },
+  {
+   "name": "valid nested meta",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"a\":[1,2.5,null,true,{\"b\":\"😀\"}],\"c\":1e+300}}",
+   "valid": true
+  },
+  {
+   "name": "valid escaped surrogate pair",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"s\":\"\\ud83d\\ude00\"}}",
+   "valid": true
+  },
+  {
+   "name": "empty",
+   "header": "",
+   "valid": false
+  },
+  {
+   "name": "not an object",
+   "header": "[]",
+   "valid": false
+  },
+  {
+   "name": "trailing value",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}} {}",
+   "valid": false
+  },
+  {
+   "name": "trailing brace",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}}",
+   "valid": false
+  },
+  {
+   "name": "trailing brackets",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}}}]",
+   "valid": false
+  },
+  {
+   "name": "trailing comma",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"},}",
+   "valid": false
+  },
+  {
+   "name": "duplicate key",
+   "header": "{\"width\":5,\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "key in other case besides",
+   "header": "{\"CHANNELS\":3,\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "key only in other case",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"Channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "unknown key",
+   "header": "{\"comment\":\"x\",\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "missing model",
+   "header": "{\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "null model",
+   "header": "{\"model\":null,\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "missing feature_schema",
+   "header": "{\"model\":\"A\",\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "null feature_schema",
+   "header": "{\"model\":\"A\",\"feature_schema\":null,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "missing channels",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "null channels",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":null,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "missing scalars",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "null scalars",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":null,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "missing width",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "null width",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":null,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "missing dilations",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "null dilations",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":null,\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "missing threshold",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "null threshold",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":null,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "missing label_threshold",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "null label_threshold",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":null,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "missing tensors",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "null tensors",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":null,\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "missing meta",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}]}",
+   "valid": false
+  },
+  {
+   "name": "null meta",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":null}",
+   "valid": false
+  },
+  {
+   "name": "model B",
+   "header": "{\"model\":\"B\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "model number",
+   "header": "{\"model\":1,\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "feature schema 0",
+   "header": "{\"model\":\"A\",\"feature_schema\":0,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "feature schema too large",
+   "header": "{\"model\":\"A\",\"feature_schema\":2147483648,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "feature schema fraction",
+   "header": "{\"model\":\"A\",\"feature_schema\":1.5,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "feature schema 1.0",
+   "header": "{\"model\":\"A\",\"feature_schema\":1.0,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "feature schema 1e0",
+   "header": "{\"model\":\"A\",\"feature_schema\":1e0,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "feature schema true",
+   "header": "{\"model\":\"A\",\"feature_schema\":true,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "feature schema string",
+   "header": "{\"model\":\"A\",\"feature_schema\":\"1\",\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "channels 0",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":0,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "channels 4097",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":4097,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "channels true",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":true,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "scalars -1",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":-1,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "width 4097",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":4097,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "width 5.0",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5.0,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "no dilations",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "dilation 0",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[0,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "dilation too large",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[65537,1],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "dilation 1.0",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1.0,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "dilation true",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[true,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "dilations not a list",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":1,\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "threshold 1.5",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":1.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "threshold -0.5",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":-0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "threshold true",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":true,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "threshold string",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":\"0.5\",\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "threshold NaN",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":NaN,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "threshold 1e400",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":1e400,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "label threshold -1",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":-1,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "label threshold false",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":false,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "label threshold Infinity",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":Infinity,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "label threshold 1e400",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":1e400,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "tensors not a list",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":5,\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "tensors empty",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "tensor entry number",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[1,{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "tensor entry null",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[null,{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "tensor entry extra key",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10],\"dtype\":\"float32\"},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "tensor entry missing shape",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\"},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "tensor entry missing name",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "tensor name number",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":7,\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "tensor shape 10.0",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10.0]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "tensor shape true",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[true]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "tensor renamed",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.1.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "tensor reshaped",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[3,5]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "tensor entry duplicate key",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"data\":\"header cases\"}}",
+   "valid": false
+  },
+  {
+   "name": "meta list",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":[1]}",
+   "valid": false
+  },
+  {
+   "name": "meta string",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":\"x\"}",
+   "valid": false
+  },
+  {
+   "name": "meta duplicate key",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"a\":1,\"a\":1}}",
+   "valid": false
+  },
+  {
+   "name": "meta NaN",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"a\":NaN}}",
+   "valid": false
+  },
+  {
+   "name": "meta 1e400",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"a\":1e400}}",
+   "valid": false
+  },
+  {
+   "name": "meta huge integer",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"a\":10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000}}",
+   "valid": false
+  },
+  {
+   "name": "meta unpaired surrogate",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"a\":\"\\ud800\"}}",
+   "valid": false
+  },
+  {
+   "name": "meta unpaired surrogate key",
+   "header": "{\"model\":\"A\",\"feature_schema\":1,\"channels\":3,\"scalars\":2,\"width\":5,\"dilations\":[1,2],\"threshold\":0.5,\"label_threshold\":8,\"tensors\":[{\"name\":\"film.0.weight\",\"shape\":[32,2]},{\"name\":\"film.0.bias\",\"shape\":[32]},{\"name\":\"film.2.weight\",\"shape\":[10,32]},{\"name\":\"film.2.bias\",\"shape\":[10]},{\"name\":\"stem.weight\",\"shape\":[5,3]},{\"name\":\"stem.bias\",\"shape\":[5]},{\"name\":\"blocks.0.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.0.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.0.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.0.pw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.dw.weight\",\"shape\":[5,1,3,3]},{\"name\":\"blocks.1.dw.bias\",\"shape\":[5]},{\"name\":\"blocks.1.pw.weight\",\"shape\":[5,5]},{\"name\":\"blocks.1.pw.bias\",\"shape\":[5]},{\"name\":\"head.weight\",\"shape\":[1,10]},{\"name\":\"head.bias\",\"shape\":[1]}],\"meta\":{\"\\udc00\":1}}",
+   "valid": false
+  }
+ ]
+}

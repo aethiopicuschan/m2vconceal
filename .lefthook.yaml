@@ -27,3 +27,43 @@ pre-commit:
       run: purego-lint ./...
     gitleaks:
       run: gitleaks dir -v --no-banner -l warn .
+    # The training module is nested, so "./..." in the root does not reach it.
+    # It is checked from its own directory, without a go.work file.
+    training-go-lint:
+      run: cd training && GOWORK=off staticcheck ./...
+    training-go-fix:
+      run: cd training && GOWORK=off go fix -diff ./...
+    training-go-mod:
+      run: cd training && GOWORK=off go mod tidy -diff
+    training-go-mod-verify:
+      run: cd training && GOWORK=off go mod verify > /dev/null
+    training-purego:
+      # purego-lint looks for .purego.yaml only up to the module root, so pass the shared one.
+      run: cd training && GOWORK=off purego-lint --config ../.purego.yaml ./...
+    training-python:
+      # CI compiles with Python 3.12, so use the same version here: newer
+      # versions accept syntax that 3.12 rejects. The default is the venv from
+      # training/README.md; M2VCONCEAL_PYTHON overrides it.
+      run: |
+        py="${M2VCONCEAL_PYTHON:-$HOME/tmp/m2vconceal-venv/bin/python}"
+        [ -x "$py" ] || py=python3.12
+        if ! "$py" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))'; then
+          echo "Python 3.12 is needed: set M2VCONCEAL_PYTHON to a Python 3.12 interpreter."
+          exit 1
+        fi
+        "$py" -m compileall -q training/m2vconceal_train
+    training-features:
+      # The Go and Python features must agree (training/README.md, "Features
+      # of model A"): the self-test and the synthetic parity check, which
+      # builds the Go tools into a temporary directory. Optional: skipped
+      # without Go or without a Python with numpy (M2VCONCEAL_PYTHON or the
+      # venv), so that a Go-only checkout still commits.
+      run: |
+        py="${M2VCONCEAL_PYTHON:-$HOME/tmp/m2vconceal-venv/bin/python}"
+        if ! command -v go > /dev/null || ! [ -x "$py" ] || ! "$py" -c 'import numpy' 2> /dev/null; then
+          echo "training-features skipped: needs Go and a Python with numpy"
+          exit 0
+        fi
+        cd training
+        "$py" -m m2vconceal_train.features --selftest
+        "$py" -m m2vconceal_train.features parity --synthetic > /dev/null

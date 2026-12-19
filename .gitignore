@@ -1,1 +1,47 @@
 .DS_Store
+
+# Recordings and anything derived from them never belong in the repository.
+# They live outside it (see training/README.md).
+*.ts
+*.m2ts
+*.m2v
+*.yuv
+*.npz
+*.npy
+*.mp4
+*.mkv
+*.err
+*.program.txt
+# The registry of the recordings is private (training/README.md, "Registry").
+registry.json
+# Outputs of the training tools (frames, contact sheets, keys, statistics).
+/training/**/*.png
+/training/**/*.jpg
+/training/**/*.jpeg
+/training/**/*.csv
+/training/**/*.json
+
+# Python
+training/**/__pycache__/
+*.pyc
+training/.venv/
+
+# Go build outputs and coverage
+/m2vcdata
+/training/m2vcdata
+/training/cmd/m2vcdata/m2vcdata
+*.exe
+*.test
+coverage.txt
+
+# Training tool binaries and run outputs (they live in the data directory;
+# these patterns are a safety net).
+/training/m2vcfeat
+/training/m2vcrun
+/training/m2vcsynth
+/training/cmd/*/m2vc*
+!/training/cmd/*/*.go
+/training/**/*.pt
+/training/**/*.m2vcnn
+/training/**/*.jsonl
+/training/**/*.log

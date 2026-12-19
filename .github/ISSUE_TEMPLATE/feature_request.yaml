@@ -1,0 +1,41 @@
+name: Feature request
+description: Propose a new feature or an improvement to an existing one
+title: "[Feature] "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the proposal. Knowing the background makes it easier to consider, so please fill in as much as you can.
+
+        **Do not attach recorded TS files, or frames and screenshots taken from them.** Broadcast content is copyrighted, so please do not upload it to issues.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Background and problem
+      description: Describe the situation and what is difficult for you.
+      placeholder: When I process recordings that ..., I cannot ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: Describe the feature or behaviour you would like. Ideas for the API are welcome too.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and current workarounds
+      description: Describe other approaches you considered or the workaround you use now, if any.
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional information
+      description: Add references, the behaviour of other tools, or anything else that might help.

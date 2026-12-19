@@ -1,0 +1,246 @@
+{
+ "format": "m2vconceal nn fixtures 1",
+ "generator": "training/m2vconceal_train/gen_nn_fixtures.py",
+ "cases": [
+  {
+   "name": "c8-9x7",
+   "weights": "c8-9x7.m2vcnn",
+   "data": "c8-9x7.bin",
+   "height": 7,
+   "grid_width": 9,
+   "samples": 3,
+   "arrays": [
+    {
+     "name": "x",
+     "dtype": "<f2",
+     "shape": [
+      3,
+      21,
+      7,
+      9
+     ],
+     "offset": 0
+    },
+    {
+     "name": "s",
+     "dtype": "<f4",
+     "shape": [
+      3,
+      16
+     ],
+     "offset": 7938
+    },
+    {
+     "name": "mask",
+     "dtype": "|u1",
+     "shape": [
+      3,
+      7,
+      9
+     ],
+     "offset": 8130
+    },
+    {
+     "name": "z",
+     "dtype": "<f4",
+     "shape": [
+      3,
+      7,
+      9
+     ],
+     "offset": 8319
+    },
+    {
+     "name": "p",
+     "dtype": "<f4",
+     "shape": [
+      3,
+      7,
+      9
+     ],
+     "offset": 9075
+    }
+   ]
+  },
+  {
+   "name": "c24-9x7",
+   "weights": "c24-9x7.m2vcnn",
+   "data": "c24-9x7.bin",
+   "height": 7,
+   "grid_width": 9,
+   "samples": 2,
+   "arrays": [
+    {
+     "name": "x",
+     "dtype": "<f2",
+     "shape": [
+      2,
+      22,
+      7,
+      9
+     ],
+     "offset": 0
+    },
+    {
+     "name": "s",
+     "dtype": "<f4",
+     "shape": [
+      2,
+      17
+     ],
+     "offset": 5544
+    },
+    {
+     "name": "mask",
+     "dtype": "|u1",
+     "shape": [
+      2,
+      7,
+      9
+     ],
+     "offset": 5680
+    },
+    {
+     "name": "z",
+     "dtype": "<f4",
+     "shape": [
+      2,
+      7,
+      9
+     ],
+     "offset": 5806
+    },
+    {
+     "name": "p",
+     "dtype": "<f4",
+     "shape": [
+      2,
+      7,
+      9
+     ],
+     "offset": 6310
+    }
+   ]
+  },
+  {
+   "name": "c10-5x13",
+   "weights": "c10-5x13.m2vcnn",
+   "data": "c10-5x13.bin",
+   "height": 13,
+   "grid_width": 5,
+   "samples": 2,
+   "arrays": [
+    {
+     "name": "x",
+     "dtype": "<f2",
+     "shape": [
+      2,
+      22,
+      13,
+      5
+     ],
+     "offset": 0
+    },
+    {
+     "name": "s",
+     "dtype": "<f4",
+     "shape": [
+      2,
+      17
+     ],
+     "offset": 5720
+    },
+    {
+     "name": "mask",
+     "dtype": "|u1",
+     "shape": [
+      2,
+      13,
+      5
+     ],
+     "offset": 5856
+    },
+    {
+     "name": "z",
+     "dtype": "<f4",
+     "shape": [
+      2,
+      13,
+      5
+     ],
+     "offset": 5986
+    },
+    {
+     "name": "p",
+     "dtype": "<f4",
+     "shape": [
+      2,
+      13,
+      5
+     ],
+     "offset": 6506
+    }
+   ]
+  },
+  {
+   "name": "c24-90x68",
+   "weights": "c24-90x68.m2vcnn",
+   "data": "c24-90x68.bin",
+   "height": 68,
+   "grid_width": 90,
+   "samples": 1,
+   "arrays": [
+    {
+     "name": "x",
+     "dtype": "<f2",
+     "shape": [
+      1,
+      21,
+      68,
+      90
+     ],
+     "offset": 0
+    },
+    {
+     "name": "s",
+     "dtype": "<f4",
+     "shape": [
+      1,
+      16
+     ],
+     "offset": 257040
+    },
+    {
+     "name": "mask",
+     "dtype": "|u1",
+     "shape": [
+      1,
+      68,
+      90
+     ],
+     "offset": 257104
+    },
+    {
+     "name": "z",
+     "dtype": "<f4",
+     "shape": [
+      1,
+      68,
+      90
+     ],
+     "offset": 263224
+    },
+    {
+     "name": "p",
+     "dtype": "<f4",
+     "shape": [
+      1,
+      68,
+      90
+     ],
+     "offset": 287704
+    }
+   ]
+  }
+ ]
+}

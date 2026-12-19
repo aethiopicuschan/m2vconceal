@@ -1,0 +1,136 @@
+// Package m2vconceal estimates, for every macroblock of an MPEG-2 video
+// picture, how visibly broken it will look once a decoder has concealed the
+// transport stream losses that damaged it and the losses of the pictures it
+// is predicted from.
+//
+// It is meant for repair tools such as tsfixer, which trim damaged slices
+// from broadcast recordings and leave the concealment to the decoder (FFmpeg).
+// Such a tool knows which slices it kept, but not how bad the result looks:
+// a lost row in a static scene is invisible, the same row in a pan is not,
+// and the damage spreads through motion compensation into every picture
+// that refers to a broken one, up to the next intact I picture.
+//
+// The package works on the bitstream alone. It parses the intact slices of
+// a picture with github.com/aethiopicuschan/m2vsyntax, tracks the damage of
+// the two reference pictures a decoder holds, and follows it along the
+// motion vectors of every macroblock that is predicted from them. A small
+// convolutional network (model A) turns what it finds into a map of
+// probabilities, one per macroblock. The network runs in pure Go.
+//
+// # Usage
+//
+// Create an Estimator per video stream with New and give it every picture of
+// the stream in decode order:
+//
+//	e, err := m2vconceal.New()
+//	...
+//	for each picture in decode order {
+//		r, err := e.Estimate(&m2vconceal.Picture{...})
+//		switch {
+//		case err == nil:
+//			broken := r.Visible.Mask(e.Threshold())
+//			...
+//		case errors.Is(err, m2vconceal.ErrUnsupported),
+//			errors.Is(err, m2vconceal.ErrInvalidPicture):
+//			e.Skip(pts, dts, anchor)
+//		}
+//	}
+//
+// Result.Visible is the estimated probability that a macroblock looks
+// visibly broken: that the mean absolute luminance difference from the
+// undamaged stream, after FFmpeg's concealment, exceeds 8. Result.Lost and
+// Result.Reach tell which macroblocks were lost and which the damage can
+// reach at all; Visible is 0 outside Reach. Pictures without damage skip the
+// network.
+//
+// New uses the weights embedded in the module, or those given with
+// WithWeights. It returns ErrNoModel if the module embeds none, as long as no
+// trained model is published. WithParallelism runs the network in row bands
+// on several goroutines.
+//
+// An Estimator is not safe for concurrent use; use one per stream.
+//
+// # What the caller passes
+//
+// The caller describes each coded picture with a Picture and passes, in
+// decode order, every picture that the decoder decodes:
+//
+//   - A picture whose headers are known and whose slices the caller can
+//     list goes to Estimate. Its slices are all the slices the stream holds
+//     for it, each with the caller's verdict in Slice.Intact. A macroblock
+//     is lost if no intact slice that parses covers it, so slices the caller
+//     cut out (as tsfixer's trim mode does) may simply be left out, and the
+//     slices of a stream that was already trimmed are all intact.
+//   - If Estimate returns an error wrapping ErrUnsupported (a field picture,
+//     4:2:2 and so on) or ErrInvalidPicture, the Estimator is unchanged, and
+//     the caller passes the picture to Skip with its time stamps and an
+//     Anchor from its picture_coding_type: AnchorYes for I and P, AnchorNo
+//     for B. The two fields of a field picture are passed to Skip once.
+//   - A picture whose picture header is there but cannot be parsed goes to
+//     Skip as well, with AnchorUnknown if its picture_coding_type is not
+//     known; the picture is then taken as a reference picture of unknown
+//     content.
+//   - A picture that never reaches the decoder is not passed at all: one in
+//     front of the first sequence header, one lost entirely, or one whose
+//     picture header was lost, of which a repair by trimming leaves nothing
+//     to decode. The Estimator notices a lost reference picture from the
+//     time stamps of the pictures that follow it (the DTS of the next
+//     reference picture is not the PTS of the one before it, or a B picture
+//     is presented after the newer reference picture), so give PTS and DTS
+//     whenever they are known. This is also what the model was trained on.
+//   - Call Reset once at a discontinuity, before the first picture after
+//     it: after a splice or a jump of the time stamps, or after a part of
+//     the stream whose pictures the caller does not pass because it cannot
+//     assess them. Reset starts Result.Index from 0 again. A new stream
+//     takes a new Estimator (New) instead: after Reset, the leading B
+//     pictures of an open group of pictures are displayed, as a decoder
+//     that keeps decoding displays them, while for a new Estimator they are
+//     not, as at the start of a stream.
+//
+// Time stamps are in 90 kHz units, -1 if unknown. The PTS and DTS of a PES
+// packet belong to the first picture that starts in it. A later picture of
+// the same packet (when packets were merged by a lost first packet) gets -1,
+// or a PTS derived from the first one by the difference of their
+// temporal_reference times FramePeriod, and a DTS of -1. Picture.FramePeriod
+// comes from the sequence header (3003 at 29.97 frames per second);
+// Picture.MBHeight is that of a frame picture of the sequence (68 for 1080
+// lines).
+//
+// # Use in tsfixer
+//
+// tsfixer assesses the video stream PES packet by PES packet, in decode
+// order, and knows for each packet its pictures, their headers and their
+// slices with whether each arrived intact. Those internals are not an API of
+// tsfixer; the correspondence below describes what the caller takes from
+// them, not names to rely on:
+//
+//   - Picture.Syntax: the picture_coding_type, f_code, picture_structure and
+//     flags of the picture header and its picture_coding_extension, with the
+//     chroma format and mb_width of the sequence, as tsfixer already
+//     prepares them for m2vsyntax.
+//   - Picture.MBHeight, Height and FramePeriod: from the sequence header and
+//     extension in effect.
+//   - Picture.TemporalReference and TopFieldFirst: from the picture header
+//     and its picture_coding_extension.
+//   - Picture.PTS and DTS: from the PES header for the first picture of the
+//     packet, as described above for the others.
+//   - Picture.Slices: every slice of the picture, with Row the
+//     slice_vertical_position minus 1, Data the bytes behind the
+//     slice_start_code up to the next start code, and Intact the verdict of
+//     the assessment. With the trim repair, the slices it keeps are exactly
+//     the intact ones.
+//   - Skip: pictures of a structure or format the package does not
+//     support, and pictures whose picture header cannot be parsed. Pictures
+//     lost entirely, or whose picture header was lost, are not passed; the
+//     time stamps of the pictures after them tell the Estimator.
+//   - Reset: once, before the first picture after a run of packets the
+//     assessment leaves untouched or cannot assess (whose pictures are not
+//     passed), or after a splice. A new stream, such as the next file,
+//     takes a new Estimator rather than Reset.
+//
+// Results are meaningful for streams repaired by cutting damaged slices
+// (tsfixer's trim mode) and decoded by FFmpeg, whose concealment the model
+// was trained on. Other decoders conceal differently, and repairs that
+// rebuild the missing rows (motion vector repair, freezing) change the
+// picture again.
+package m2vconceal
