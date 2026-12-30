@@ -10,8 +10,9 @@ This directory holds the tools that build training and evaluation data for M2V C
 - `go.mod`: a separate Go module, `github.com/aethiopicuschan/m2vconceal/training`. It uses the root module through `replace ../` and tsfixer's public `pkg/ts`. The requirement is tsfixer v0.0.4; `pkg/ts` is the same in v0.0.6, whose `trim` builds the data (see below).
 - `cmd/m2vcdata`: reads a TS file and writes the per-picture and per-macroblock bitstream data, the reference tracking results and the baselines as `.npz`.
 - `cmd/m2vcfeat`: writes the features of model A (the Go package `internal/feature`) for chosen pictures of a TS file, for parity checks.
-- `cmd/m2vcsynth`: writes a small synthetic TS file with damage, and labels for it, for the feature parity test.
+- `cmd/m2vcsynth`: writes a small synthetic TS file with damage, and labels and decoded frames for it, for the feature parity tests.
 - `internal/extract`: the stream reader behind `m2vcdata` and `m2vcfeat`.
+- `internal/frames`: the stream of decoded frames (protocol `M2VCFRM1`) that `m2vcdata -frames` reads, and the pairing of frames with coded pictures.
 - `internal/es`: splits the video elementary stream into start-code elements and parses the sequence, GOP and picture headers.
 - `internal/npz`: a minimal `.npz` writer and reader.
 - `m2vconceal_train/`: the Python package with the recording registry, TS access, loss statistics, loss injection, labels, exclusion, pipeline, evaluation and plots.
@@ -167,6 +168,13 @@ $PY -m m2vconceal_train.pipeline             # run everything
 $PY -m m2vconceal_train.pipeline --only <rec_id> --steps <steps>
 ```
 
+The `pix` step (model B, not in the default steps) writes `DATA/work/<rec_id>/r<k>/pix.npz` for every realisation: it pipes the frames of `trim.ts` (`m2vconceal_train.frames`) into `m2vcdata -frames - -pix`, checks that `m2vcdata` read every frame written and that the rows match `bits.npz` (`pts`, `decode_index`; `has_frame` only where `displayed`) and moves the archive into place. It is idempotent by the pix schema, the pixel schema and feature schema B, and stale when `trim.ts`, `bits.npz` or the frame writer's code is newer. Like `bits`, it does not follow the Go sources: bump `pixel.Schema` when the features change, or use `--force`. A realisation whose `pix.npz` was deleted by `cache pix --delete-source` is reported as `cached` and not recomputed while its cache entry is current. It runs at most 5 realisations at a time (`--workers` caps it further) and logs to `DATA/logs/<rec_id>/pix-r<k>.log`. One realisation of 39,500 pictures takes about 5 minutes (Go-bound, one core) and 2.9 GB.
+
+```sh
+$PY -m m2vconceal_train.pipeline --steps build,pix --dry-run
+$PY -m m2vconceal_train.pipeline --steps build,pix --workers 4 [--pix-bands 1]
+```
+
 The pipeline builds `DATA/bin/tsfixer` and `DATA/bin/m2vcdata` itself. To build `m2vcdata` by hand:
 
 ```sh
@@ -243,6 +251,73 @@ R=DATA/work/<rec>/r<k>
 
 Its output is derived from a recording, so write it under `DATA` (`parity --ts` rejects a `--keep` directory outside it).
 
+## Pixel features of model B
+
+Model B takes, besides the features of model A, per-MB features of the decoded frames: the frame of the picture and those of its two anchors A1 and A2 (the last and the second-last I or P picture before it in decode order). They are computed **only in Go**, by the package `internal/pixel` with the anchor frames held by `internal/state`, the same code that the estimator runs. Python never recomputes them: it reads what `m2vcdata -frames` writes to `pix.npz`. The definitions (13 channels, 4 scalars, the transform and the rounding) are in the package documentation of `internal/pixel`; the reference implementation of the probe that they were ported from agrees with them to within 4e-6 on real frames before the transform.
+
+### Frame stream protocol `M2VCFRM1`
+
+The decoded frames go from Python to Go through a pipe (or a file), in the output order of the decoder. Python decodes the stream exactly as `labels.py` does, with `common.open_decoder` and its pinned options (thread_count 1, `ec=guess_mvs+deblock`, `err_detect=0`), from the start of the stream, and writes every frame the decoder outputs, damaged or not:
+
+- once at the start: the 8 bytes `M2VCFRM1`;
+- per output frame, all integers little endian:
+  - `int64 pts`: `common.wrap33(frame.pts)`, or -1 if the frame has no PTS;
+  - `int32 width`, `int32 height`: the luma size (both even, at most 8192);
+  - `Y`: `width*height` bytes, row by row without padding (`common._plane(planes[0])`);
+  - `Cb`, `Cr`: `(width/2)*(height/2)` bytes each (`_plane(planes[1])`, `_plane(planes[2])`).
+- the end of the stream is the end of the input (close the pipe).
+
+Go reads the frames ahead into a small buffer keyed by PTS and hands each coded picture its frame when the picture is processed in decode order (`internal/frames.Pairer`):
+
+- `m2vcdata` asks for the frame of every picture that the tracking says is displayed, and of every picture it passes to `Tracker.Skip` (unsupported or invalid pictures), if its PTS is known. Frames with the same PTS go to the pictures in the order read. A picture whose PTS is ambiguous (the rule of `extract.Ambiguous`) uses up a frame but gets none.
+- A picture gets no frame if the input ends first or if 8 frames presented after it (33-bit wrap-aware) were read first: the decoder has passed it. Around a lost reference picture, FFmpeg outputs the frame of a picture after frames presented after it: mostly up to 6, rarely more than 10. Frames already handed to pictures do not count, so 8 missed none on whole realisations.
+- A buffered frame presented more than 0.3 s (27000 ticks) before the picture asked for is dropped: no later picture in decode order asks for it. These are frames of pictures that `m2vcdata` does not ask for, such as pictures that the tracking does not take as displayed, or pictures in front of the first sequence header that `m2vcdata` leaves out but FFmpeg decodes (seen at the start of some realisations).
+- At most 24 frames are buffered (without frames of the same PTS at most 15 are needed at 29.97 frames per second: 8 within 0.3 s before the picture and 7 after it; whole realisations needed at most 11); more is an error (`frames: too many frames buffered`), which means the frames do not belong to the stream or the PID.
+- On whole realisations, every picture whose frame the decoder output got it, except the second of two pictures with the same PTS (those are ambiguous and get no frame anyway).
+- After the last picture, `m2vcdata` reads the rest of the input, so the writer is never left blocked. Python must still check the exit status of `m2vcdata` and must not write after it has exited.
+
+The writer side in Go is `frames.Writer`; `m2vcsynth -frames` writes a synthetic stream of frames for a synthetic TS file (`m2vtest.Frames`).
+
+### pix.npz
+
+```sh
+python -m m2vconceal_train.frames trim.ts --exec DATA/bin/m2vcdata -i trim.ts -frames - -pix pix.npz [-pid 0x0111] [-bands 1] [-min-paired 0.9]
+python -m m2vconceal_train.frames trim.ts | DATA/bin/m2vcdata -i trim.ts -frames - -pix pix.npz
+DATA/bin/m2vcdata -i trim.ts -o bits.npz -frames - < frames.bin   # also writes pix.npz next to bits.npz
+```
+
+`m2vconceal_train.frames` is the Python side of the pipe (the frame writer described above). `pix.npz` is large: about 3.7 GB for a realisation of 51,000 pictures at the default Deflate level, and as much again in temporary files under `-tmp` while it is written.
+
+Without `-o`, only `pix.npz` is written; with `-o`, `bits.npz` is the same as without `-frames` (its meta gains `frames` and the counts `frames_paired`, `frames_missing`, `frames_ambiguous_pts`, `anchors_with_frames`). `-frames` reads the input TS twice (once for the ambiguous PTS). `-bands` computes each picture in parallel row bands (the results are identical). If fewer than `-min-paired` (default 0.9; 0 turns the check off) of the pictures whose frames were asked for got one, `m2vcdata` fails and writes nothing: the frames do not belong to the input (for example their time stamps never match), or their stream ended early. In a shell pipe a crash of the writer looks like a clean end of the stream, so this check is what stops it there; `--exec` (or `frames.pipe_frames`, as the pipeline uses) kills `m2vcdata` first and is the safer form. On whole realisations all but about 0.1% of the pictures got their frame. `pix.npz` has one row per row of `bits.npz` of the same input and PID, in the same order:
+
+| array | type | meaning |
+|---|---|---|
+| `decode_index` | i4[N] | as in `bits.npz` (check that they are equal) |
+| `pts` | i8[N] | as in `bits.npz` |
+| `has_frame` | b1[N] | the picture got its own frame |
+| `b_ok` | b1[N] | model B runs for the picture: it is displayed, has lost MBs or MBs the damage reaches (non-empty S), and its frame and the frames of A1 and A2 are present and fit the grid; otherwise the estimator falls back to model A |
+| `pix` | f2[N,13,H,W] | the 13 per-MB channels, 0 where `b_ok` is false |
+| `pix_scalars` | f4[N,4] | the 4 scalars, 0 where `b_ok` is false |
+| `meta` | JSON | `pix_schema` (layout of this archive, 1), `pixel_schema` (definitions of the features, `pixel.Schema`, 1), `feature_schema_b` (2), `channels`, `scalars`, `transformed`, `width`, `height`, `counts` (pictures, `b_ok`, `with_frame`, and `frames`: read, without PTS, paired, missing, dropped, left, max buffered), and the versions and input as in `bits.npz` |
+
+Channels, in order: `b_max`, `b_rel`, `bc_max`, `v_logvar`, `v_gx`, `v_gy`, `c_dA1`, `c_dA2`, `c_dA1c`, `aa`, `aa_c`, `comb`, `comb_rel`. Scalars: `g_dA1`, `g_aa`, `g_hist`, `g_hist_aa`. Every value is already transformed with `sign(x)*log1p(|x|)` (all but `v_logvar`, which is a logarithm already; `transformed` in meta) and rounded to float16, exactly as the estimator feeds them to the network; the scalars are stored as float32 but hold float16 values. Python uses them as they are.
+
+### Input of model B (feature schema 2)
+
+`internal/feature.LayoutB` defines it; `LayoutA` is that of model A:
+
+- channels (35): the 21 non-recurrent channels of schema 1 (`lost` … `src_damage`), then the 13 pixel channels, then `prop_value`;
+- scalars (21): the 16 non-recurrent scalars of schema 1 (`type_i` … `src_damage_mean`), then the 4 pixel scalars, then `prop_value_mean`;
+- a non-recurrent model drops the recurrent tail (the last channel and the last scalar): 34 and 20.
+
+### Running model B: `m2vcrun -frames`
+
+`m2vcrun -frames - [-weights model-a.m2vcnn -frame-weights model-b.m2vcnn] [-min-paired 0.9]` reads the decoded frames of the stream from stdin (or a file) in the protocol above, pairs them with the pictures exactly as `m2vcdata -frames` does, and passes every picture to `Estimator.EstimateFrame` (and `SkipFrame`) with its frame. Without `-frame-weights`, model B must be embedded in the module. `-frame-weights` needs `-weights`: a model B of a fold goes with the model A of that fold (which runs where B cannot and gives a recurrent B its propagated values), never with the embedded model A, which was trained on all recordings. Like `m2vcdata`, it fails if fewer than `-min-paired` of the pictures got a frame. The output is the archive described under "Evaluation" plus `model` u1[N]: 0 where model A produced `visible` (the fallback: no frame, a reference picture without a frame, not displayed), 1 where model B did. As a check, `m2vcrun` fails unless model B ran for exactly the written pictures that are displayed and whose frame and anchor frames are present and fit, as `m2vcdata` finds them from the same frames (so `b_ok` of `pix.npz` implies `model == 1`; `model == 1` also covers displayed pictures without damage, for which no network runs and `visible` is 0). The meta adds `threshold_b` (the operating point of model B), `model_b` (its header without the tensors), `frame_weights`, `frame_weights_sha256`, `recurrent_b` and `frame_counts` (the counts of the pairing). Where `model == 1`, use `threshold_b`; elsewhere `threshold`.
+
+`-dump-features N` or `-dump-pts LIST` dump the inputs of model B with `-frames` (x [M,35,H,W] and s [M,21] in the order of `LayoutB`, whatever prefix the model uses; `meta.channels` and `meta.scalars` name them), and those of model A otherwise; `-dump-model A|B` chooses. Pictures that the other model estimated are not dumped and are counted in `meta.other_model`.
+
+The frame stream comes from the decoder on the Python side (`m2vconceal_train.frames`, with the pinned decoder options of the labels), piped into `m2vcrun -i trim.ts -o pred.npz -weights model-a.m2vcnn -frames - -frame-weights model-b.m2vcnn`.
+
 ## Evaluation
 
 All evaluation tools read only files under `DATA` and write there. Every random choice uses an explicit seed and depends only on the seed and the data.
@@ -262,19 +337,25 @@ Model scores are added with `--scores name=pattern[:key][@threshold]` (repeatabl
 - **Join.** When the `pts` and `decode_index` arrays equal those of bits, the rows are joined one to one. Otherwise each used bits picture takes the scores row with both its PTS and its decode index. A row with the PTS but a different decode index is never joined.
 - **Join failures.** A used picture that is not joined (missing, ambiguous or with a decode-index mismatch) stops the run. With `--allow-missing-scores` such a picture is counted as `scores_<name>_<reason>` and read as 0 instead. The report header gives joined / used pictures per score, and marks an incomplete join.
 - **Metrics.** Every extra score gets the same MB metrics as the baselines and two picture scores: `<name>`, the mean p, and `<name>_count`, the share of MBs with p > threshold.
-- **Threshold.** It comes from `@threshold`, else from the npz meta `threshold`, which must be the same in every realisation. Without either, 0.5 is used with a warning.
+- **Threshold.** It comes from `@threshold`, else from the npz meta `threshold`, which must be the same in every realisation. Without either, 0.5 is used with a warning. An npz of `m2vcrun -frames` has two (`threshold`, `threshold_b`) and a `model` column: each picture then uses the threshold of the model that ran.
+- **Operating point.** Every extra score also gets precision and recall inside S at its threshold (`at_threshold`, with bootstrap intervals).
+- **Paired scores.** `--diff NAME:BASE` (repeatable, for example `--diff B:A`) adds the paired differences NAME - BASE, with the same resamples, for every MB subset, picture target (also `NAME_count - BASE_count`) and share bin.
+- **Subsets.** Groups over all test recordings: `subset:chain`, the pictures in wrong-reference chains (`misref` in `bits.npz`: mostly a whole anchor was lost, also a reference unknown to the tracker, as at the start of the stream; followed through the displayed anchors up to the next I picture, and the B pictures that still reference the chain); `subset:no_lost`, the pictures without lost MBs; `subset:<REF>_confident_error` with `--confident-ref REF`, the MBs in S where REF is confidently wrong (p <= 0.1 on a positive or p >= 0.9 on a negative; `--confident LO:HI`), and for picture metrics the pictures with such an MB; `subset:b_ran`, the pictures where model B ran (from the `model` column of `--model-score NAME`, default the first score with per-model thresholds).
 
 With `--scores` the outputs are named `scores_<fold>[_<tag>]`.
 
 ```sh
 $PY -m m2vconceal_train.evaluate --fold <fold> --tag t8
 $PY -m m2vconceal_train.evaluate --fold <fold> --tag t8 --scores 'A={data}/work/{rec}/r{k}/pred_<fold>.npz@0.4'
+$PY -m m2vconceal_train.evaluate --fold <fold> --tag ab --scores 'A={data}/work/{rec}/r{k}/pred_<fold>.npz' \
+    --scores 'B={data}/work/{rec}/r{k}/predb_<fold>.npz' --diff B:A --confident-ref A
 ```
 
 **Frames.** `viz frames` draws clean | damaged | |dY| with outlined masks: `label[:t]`, `lost`, `reach`, `frac`, `max`, `b3` and `model[:t]`, at most three.
 
 - The model mask reads `--scores npz[:key]`, which also takes the placeholders. It is joined to the bits rows like `evaluate`, and a missing picture is an error unless `--allow-missing-scores` is given.
-- The model mask is p > t, where t comes from `model:t` or the npz meta threshold. Without either the run fails.
+- The model mask is p > t, where t comes from `model:t` or the npz meta threshold (with per-model thresholds, that of the model that ran on the picture; the legend says which). Without either the run fails.
+- `--scores NAME=npz[:key]` (repeatable) names sources, and `--overlay NAME[:t]` outlines them, for example the maps of model A and model B side by side.
 - `--select FILE` renders every picture of a selection file. It reads the maps of the stored bits row, and fails if that row no longer holds the stored PTS.
 - `--no-clean` draws the masks on the dimmed damaged luma.
 
@@ -287,14 +368,14 @@ $PY -m m2vconceal_train.viz frames --select DATA/eval/select_<fold>.json \
 
 - `viz select --fold <fold>` draws one picture per stratum of coding type (I/P/B) and positive share (0-1%, 1-5%, 5-20%, at least 20%; positives counted over all MBs, as in `evaluate`). That is 12 pictures per fold, from the used pictures with a non-empty S. It writes `DATA/eval/select_<fold>.json`. It reads only bits and labels, so the selection is made before any model result exists. It refuses to overwrite an existing selection unless `--force` is given.
 - `viz rank --fold <fold> --a 'A=<pattern>' --b B3=bits:b3 --eval-json DATA/eval/baselines_<fold>_t8.json` lists the k best and k worst pictures by the per-picture F1 difference inside S, a minus b, in the same format. It uses pictures with at least 10 positive MBs.
-  - A model score is predicted as p > t at `@threshold`, else at its npz meta threshold (its operating point from inner validation). It is never tuned on the test set.
+  - A model score is predicted as p > t at `@threshold`, else at its npz meta threshold (its operating point from inner validation; per picture that of the model that ran, for an npz of `m2vcrun -frames`, so `--a B=<pattern> --b A=<pattern>` ranks model B against model A). It is never tuned on the test set.
   - A bits baseline is predicted as score >= t at `@threshold`, else at its best-F1 point in `--eval-json`. B3 has no other operating point.
 
 **Real damage.** `realdamage` handles the registry role `real` recordings (`src.ts` and `DATA/rec-real/*`), which have no labels:
 
 1. it trims them with the pinned tsfixer into `DATA/work-real/<rec_id>/trim.ts`;
 2. it runs `m2vcdata` (`bits.npz`);
-3. with `--weights` and a built `DATA/bin/m2vcrun`, it runs the model (`pred.npz`); otherwise this step is skipped with a message;
+3. with `--weights` and a built `DATA/bin/m2vcrun`, it runs the model (`pred.npz`); otherwise this step is skipped with a message. With `--frame-weights` (model B, which needs `--weights`, the model A of the same fold) it also runs `m2vcrun` with the decoded frames of the trim (`pred_b.npz`), and the overlays are A and B (each picture of B at the threshold of the model that produced it);
 4. it selects pictures:
    - the candidates are displayed pictures with a non-empty S whose PTS is unique and not derived;
    - it draws 10 of them (seeded) and adds the 3 largest damage events;
@@ -307,6 +388,7 @@ The selection is written once to `DATA/eval/realdamage/select_<rec_id>.json` and
 ```sh
 $PY -m m2vconceal_train.realdamage --skip-model
 $PY -m m2vconceal_train.realdamage --weights ../internal/weights/data/model-a.m2vcnn
+$PY -m m2vconceal_train.realdamage --weights <model A of the fold>.m2vcnn --frame-weights <model B of the fold>.m2vcnn
 ```
 
 **ProPainter (auxiliary).** `propainter_eval clips` draws 6 clips of 60 consecutive frames from the test realisations of a fold (`--fold`, default the registry's first fold), each with at least one broken picture, and writes `DATA/eval/propainter_clips.json`. `propainter_eval run` inpaints the damaged decode of each clip with ProPainter (`~/tmp/aiexp-propainter/ProPainter`, MPS, each field separately). The masks are dilated by 1 MB:
@@ -314,7 +396,7 @@ $PY -m m2vconceal_train.realdamage --weights ../internal/weights/data/model-a.m2
 - `truth`: y & S with y = d_mean > 8 (positives outside S, about 0.00014% of all positives on the tsfixer v0.0.6 data, are neither inpainted nor measured);
 - `B1`: S;
 - `B3[:target]`: S of the pictures whose `b3_picture` reaches B3's picture-level best-F1 threshold for the target, read from `baselines_<fold>_t8.json` of the clips' fold (or `--baselines`). The default target is broken_k10. Its threshold is 0, so this mask equals B1. The target that defines the B3 mask is still to be decided, before the remaining clips are run;
-- `NAME=pattern[:key][@threshold]`: a model scores npz, joined like `evaluate` (a missing picture is an error), p > t at `@threshold` or the npz meta threshold.
+- `NAME=pattern[:key][@threshold]`: a model scores npz, joined like `evaluate` (a missing picture is an error), p > t at `@threshold` or else at the npz meta threshold of the model that produced the picture: for an `m2vcrun -frames` file (with a `model` column), `threshold_b` where model B ran and `threshold` (model A's) elsewhere, as in `viz` and `evaluate`.
 
 Clips contain only used pictures, so whole-picture losses are not represented.
 
@@ -325,9 +407,9 @@ $PY -m m2vconceal_train.propainter_eval clips
 $PY -m m2vconceal_train.propainter_eval run --clip 0 --masks truth B1 B3 'A={data}/work/{rec}/r{k}/pred_<fold>.npz@0.4'
 ```
 
-## Model A and its weights file
+## Models A and B and their weights files
 
-`m2vconceal_train/model.py` holds model A in PyTorch. Its architecture is fixed and matches the Go inference in `internal/nn`; the hyperparameters (input channels Cin, scalars S, width C, dilations) are stored in the weights file. `forward(x, s, mask)` takes x [N,Cin,H,W], s [N,S] and mask [N,H,W] and returns `(p, z)`: the logits z for training with BCE-with-logits, and p = sigmoid(z), set to 0 outside the mask. Inputs with more channels or scalars than the model uses are cut to the first Cin and S (prefix semantics of the feature schema); the Go side expects exactly Cin and S.
+`m2vconceal_train/model.py` holds the models in PyTorch: `Model(channels, scalars, width, dilations, kind)` with `kind` "A" or "B", and the subclasses `ModelA` and `ModelB`; `make(kind, ...)` picks the class. Both kinds have the same architecture, which is fixed and matches the Go inference in `internal/nn`; they differ in their input. `KINDS` (`KIND_A`, `KIND_B`) gives the feature schema of each kind and its input sizes with and without recurrence (`Kind.sizes(recurrent)`): A 22/17 or 21/16 (schema 1), B 35/21 or 34/20 (schema 2, see "Input of model B"). The hyperparameters (input channels Cin, scalars S, width C, dilations) are stored in the weights file. `forward(x, s, mask)` takes x [N,Cin,H,W], s [N,S] and mask [N,H,W] and returns `(p, z)`: the logits z for training with BCE-with-logits, and p = sigmoid(z), set to 0 outside the mask. Inputs with more channels or scalars than the model uses are cut to the first Cin and S (prefix semantics of the feature schema); the Go side expects exactly Cin and S.
 
 `m2vconceal_train/export.py` writes and reads the weights file, format `M2VCNN` version 1 (little endian):
 
@@ -339,7 +421,7 @@ uint32      header length L, then L bytes of UTF-8 JSON
 uint32      CRC-32 (IEEE) of everything before it
 ```
 
-The JSON header has the keys `model` ("A"), `feature_schema`, `channels`, `scalars`, `width`, `dilations`, `threshold` (the operating point on p), `label_threshold` (8), `tensors` and `meta`. `tensors` lists name and shape in file order; the architecture fixes them:
+The JSON header has the keys `model` ("A" or "B", the kind of the model), `feature_schema` (1 for A and 2 for B; `export.encode` takes it from the kind unless given), `channels`, `scalars`, `width`, `dilations`, `threshold` (the operating point on p), `label_threshold` (8), `tensors` and `meta`. `tensors` lists name and shape in file order; the architecture fixes them:
 
 ```text
 film.0.weight [32,S]   film.0.bias [32]   film.2.weight [2C,32]   film.2.bias [2C]
@@ -374,13 +456,16 @@ Training reads a compact cache instead of `bits.npz`, computes the features on t
 - `pictures.npz`: per picture the bits row, `pts`, `decode_index`, the picture columns of the features, the position and GOP of its PTS in the clean trim (decode order), the injection pattern, and counts of S, lost and positive MBs;
 - `manifest.json`: sources with size and modification time, schemas, counts, size and build time.
 
-The cache holds exactly the pictures that `evaluate.py` uses (`join_pictures` and `load_excluded`), without the pictures whose S = lost | reach is empty. `b3` is kept only as the B3 baseline of the inner validation. A realisation is rebuilt when a source changes, the cache schema changes or the layout constants (planes, flag bits, label threshold) differ from its manifest; a change of the code that fills the planes needs a `CACHE_SCHEMA` bump. The build runs in a process pool and refuses to grow the cache beyond `--budget-gb` (300 GB) or to leave less than `--reserve-gb` (100 GB) free; the parent checks the sum of all planned builds (an upper bound) before it starts them, and each worker checks again. All 28 realisations take about 166 GB and about 2 minutes with 6 workers.
+The cache holds exactly the pictures that `evaluate.py` uses (`join_pictures` and `load_excluded`), without the pictures whose S = lost | reach is empty. `b3` is kept only as the B3 baseline of the inner validation. A realisation is rebuilt when a source changes, the cache schema changes or the layout constants (planes, flag bits, label threshold) differ from its manifest; a change of the code that fills the planes needs a `CACHE_SCHEMA` bump. The build runs in a process pool and refuses to grow the cache beyond `--budget-gb` (480 GB) or to leave less than `--reserve-gb` (100 GB) free; the parent checks the sum of all planned builds (an upper bound) before it starts them, and each worker checks again. All 28 realisations take about 166 GB and about 2 minutes with 6 workers.
 
 ```sh
 $PY -m m2vconceal_train.cache build [--only <rec_id> ...] [--workers 6]
 $PY -m m2vconceal_train.cache status
 $PY -m m2vconceal_train.cache verify --rec <rec_id> --k 0     # columns, features, d and y against bits.npz and labels.npz
+$PY -m m2vconceal_train.cache pix [--only <rec_id> ...] [--workers 4] [--delete-source]
 ```
+
+`cache pix` adds the pixel features of model B from `pix.npz` to a built cache: `pix.npy`, float16 [M, 13, H, W] (the cached pictures only, in cache order) and `pix_pictures.npz` (`b_ok`, `has_frame`, `pix_scalars` [M, 4]). It checks the schemas, the channel and scalar names, the grid, and the PTS and decode index of every cached row. A realisation of 23,800 cached pictures takes about 4 GB. With `--delete-source` it deletes `pix.npz` after a successful add; a deleted source does not make the entry stale, a changed one does.
 
 ### Folds and inner validation
 
@@ -413,7 +498,7 @@ After each epoch it computes, on the inner validation, the MB-level AP, ROC-AUC 
 The best epoch is exported to `model.m2vcnn`:
 
 - the header threshold is the best-F1 point of the MB-level F1 inside S on the inner validation, stored as `p > threshold`;
-- `meta` holds the fold (its index in the registry, or `all`), a description of the training data with counts only (recordings, networks, training pictures), the decoder, the tsfixer commit, the git commit, the creation date, the hyperparameters and the validation metrics. It names no recording, series, network, fold, run or value source (see "Model A and its weights file"); `data.json` and `result.json` in the run directory keep those details.
+- `meta` holds the fold (its index in the registry, or `all`), a description of the training data with counts only (recordings, networks, training pictures), the decoder, the tsfixer commit, the git commit, the creation date, the hyperparameters and the validation metrics. It names no recording, series, network, fold, run or value source (see "Models A and B and their weights files"); `data.json` and `result.json` in the run directory keep those details.
 
 The run directory holds `config.json`, `env.json` (git state, source digests, versions), `data.json` (recordings, split sizes, cache manifests), `metrics.jsonl`, `baselines.json`, `best.pt`, `last.pt` (`--resume DIR` continues; metrics lines of epochs after `last.pt` are dropped first), `epochs/epoch-<e>.pt` (the model of every epoch), `model.m2vcnn`, `result.json` (best epoch, threshold, metrics, planned and schedule epochs, steps per epoch, `go_validated`) and `train.log`. A non-finite score in the validation stops the run with an error.
 
@@ -469,6 +554,17 @@ The epoch with the best Go AP inside S then becomes `model.m2vcnn`, with the Go 
 $PY -m m2vconceal_train.goval --run DATA/train/<run> [--epochs all | best | top:K | <e> ...] [--workers 12] [--no-select]
 ```
 
+### Model B
+
+`train run --model B` trains model B on the input of feature schema 2 (34/20 without recurrence, 35/21 with it; see "Input of model B"). It needs the `pix` cache entries (`cache pix`) of the fold's training recordings, and trains and validates only on the pictures with `b_ok` (where the Estimator runs model B; elsewhere it falls back to model A). The run directory name starts with `B-`, `config.json` has `model: "B"`, and the weights header has `"model": "B"`. Without `--model`, or with `--model A`, a run is exactly as before (same initialisation, same batches); old configs without the field are model A. `dataset describe --model B` and `dataset check --model B` show the b_ok counts and compare the device features with NumPy.
+
+`predvalues` and `goval` run weights of model B end to end: `m2vcrun -frame-weights W -frames - -weights A`, with the frames of `trim.ts` piped in by `m2vconceal_train.frames`. Model A, for the pictures where model B cannot run, is the fold's model A, which `--a-weights` must give (`--go-a-weights` for `train run --go-validate`): the embedded model A was trained on all recordings, the inner validation and the test included. Its digest is part of the staleness stamp, and for `goval` so are the cached pixel features of each realisation (the source `pix.npz` and the b_ok count). Each worker of a model B run is two processes (the decoder and `m2vcrun`), so `--workers` defaults to half that of model A (predvalues 3, goval 6). `goval` scores the b_ok pictures of the inner validation and reports `fallback_a`, the validation pictures that model A estimated (it should be 0).
+
+```sh
+$PY -m m2vconceal_train.train run --fold <fold> --model B --width 24 --epochs 30
+$PY -m m2vconceal_train.goval --run DATA/train/B-<run> --no-select --a-weights DATA/train/<A run of the fold>/model.m2vcnn
+```
+
 ### Parity with Go
 
 `m2vconceal_train/goparity.py` runs `m2vcrun` with a run's `model.m2vcnn` on one realisation, dumping the network inputs and outputs of about 200 inner-validation pictures. It compares:
@@ -478,10 +574,11 @@ $PY -m m2vconceal_train.goval --run DATA/train/<run> [--epochs all | best | top:
 - the whole training pipeline against the Go p;
 - the `visible` maps of `m2vcrun` against the dump, and its pictures against `bits.npz`.
 
-For a recurrent run, the value channel and scalar differ by design: `m2vcrun` feeds back the model's own estimates. The features are then compared without them, and the pipeline runs with Go's values. The difference that the value source makes is reported as `value_drift_*` and does not fail the check. Outputs go to `DATA/scratch/goparity/<run>/<rec_id>-r<k>/`.
+For a recurrent run, the value channel and scalar differ by design: `m2vcrun` feeds back the model's own estimates. The features are then compared without them, and the pipeline runs with Go's values. The difference that the value source makes is reported as `value_drift_*` and does not fail the check. A model B run is compared on pictures with `b_ok`: `m2vcrun` gets the decoded frames (`-frames - -frame-weights`, `-dump-model B`) and `--a-weights`, the fold's model A, which is required; the training features come from the cached pixel features, and every chosen picture must have been produced by model B (`model_b_pictures`). Outputs go to `DATA/scratch/goparity/<run>/<rec_id>-r<k>/`.
 
 ```sh
 $PY -m m2vconceal_train.goparity --run DATA/train/<run> --rec <rec_id> --k 0
+$PY -m m2vconceal_train.goparity --run DATA/train/B-<run> --rec <rec_id> --k 0 --a-weights DATA/train/<A run of the fold>/model.m2vcnn
 ```
 
 ### Self-checks of the training tools
@@ -495,5 +592,5 @@ Each module has synthetic checks (temporary directories only, no recordings). Th
 - `goval` checks scoring against the training histograms.
 
 ```sh
-for m in registry export cache dataset train goval goparity predvalues; do $PY -m m2vconceal_train.$m --selftest; done
+for m in registry export cache dataset train goval goparity predvalues frames features pipeline evaluate viz; do $PY -m m2vconceal_train.$m --selftest; done
 ```

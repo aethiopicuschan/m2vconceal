@@ -25,8 +25,14 @@ rec_id, realisation, picture, row, column), not of the scan order.
 downscaled to 720 pixels wide, height by the display aspect, i.e. corrected
 for the sample aspect ratio) with the MB grid and optional outlines of
 baseline, label or model masks (``model[:t]`` reads ``--scores npz[:key]``,
-for example the m2vcrun output). ``--select FILE`` renders every picture of
-a selection file instead of ``--pts``.
+for example the m2vcrun output). ``--scores`` is repeatable with names
+(``--scores A=pattern --scores B=pattern --overlay A B``), so the maps of
+model A and model B can be outlined side by side. A model mask is p > t at
+``name:t`` or else at the npz meta operating point; an npz of m2vcrun with
+frames has one per model (threshold, threshold_b) and its model column
+picks the threshold of the model that ran on each picture (the legend
+says which). ``--select FILE`` renders every picture of a selection file
+instead of ``--pts``.
 
 ``select`` draws a seeded selection of test pictures of a fold, stratified
 by coding type (I/P/B) and the picture's positive share (0-1%, 1-5%, 5-20%,
@@ -37,8 +43,10 @@ before any model result exists, and it refuses to overwrite a selection.
 ``rank`` lists the k pictures with the largest and smallest per-picture F1
 difference (inside S, at fixed thresholds) between two scores, for example
 the model against B3, in the same file format. A model is thresholded at
-its operating point (p > t, from the npz meta unless given), a bits
-baseline at @t or its test-set best-F1 point (score >= t).
+its operating point (p > t, from the npz meta unless given; per picture
+the threshold of the model that ran, for an npz with per-model
+thresholds), a bits baseline at @t or its test-set best-F1 point
+(score >= t).
 
 Positive shares (select, rank's minimum) count y = d_mean > t over all MBs
 of the picture, like evaluate.py. Selections store the bits row of each
@@ -79,8 +87,10 @@ from .evaluate import (
     check_scores_join,
     join_pictures,
     join_scores,
+    MODEL_B,
     load_excluded,
-    npz_meta_threshold,
+    meta_threshold,
+    model_meta_thresholds,
     parse_score_spec,
     split_suffix,
 )
@@ -556,24 +566,46 @@ def threshold_sheets(opts: argparse.Namespace) -> None:
 
 # MASK_NAMES are the overlay sources: the label, the bits.npz maps and a model scores npz.
 MASK_NAMES = ("label", "lost", "reach", "frac", "max", "b3", "model")
+# MODEL_SCORES is the name of an unnamed --scores source (the "model" overlay).
+MODEL_SCORES = "model"
 
 
 @dataclass(frozen=True)
 class Overlay:
     """Overlay is one MB mask drawn as cell outlines."""
 
-    # name is the mask source: one of MASK_NAMES.
+    # name is the mask source: one of MASK_NAMES or the name of a --scores source.
     name: str
-    # threshold applies to label (d_mean > t), model (p > t) and the other continuous maps (>= t).
+    # threshold applies to label (d_mean > t), scores (p > t) and the other continuous maps (>= t).
     threshold: float | None
 
 
+def _score_name(name: str) -> bool:
+    """_score_name tells whether a name can name a scores source."""
+    return bool(name) and name.replace("_", "").isalnum()
+
+
 def parse_overlay(spec: str) -> Overlay:
-    """parse_overlay parses "name" or "name:threshold"."""
+    """parse_overlay parses "name" or "name:threshold" (a name of MASK_NAMES or of a --scores source)."""
     name, _, t = spec.partition(":")
-    if name not in MASK_NAMES:
+    if name not in MASK_NAMES and not _score_name(name):
         raise argparse.ArgumentTypeError(f"unknown overlay {name!r}")
-    return Overlay(name, float(t) if t else None)
+    try:
+        return Overlay(name, float(t) if t else None)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"bad overlay threshold in {spec!r}") from e
+
+
+@dataclass(frozen=True)
+class ScoreMap:
+    """ScoreMap is the map of one scores source for one picture."""
+
+    # values is the (H, W) p map.
+    values: np.ndarray
+    # threshold is the operating threshold of the picture: of the model that ran, from the npz meta (None: absent).
+    threshold: float | None = None
+    # model is the model that ran (0: A, 1: B; None: no model column).
+    model: int | None = None
 
 
 # DEFAULT_MAP_THRESHOLD applies to frac, max and b3 overlays without an
@@ -590,10 +622,8 @@ class PictureMaps:
     bits: dict[str, np.ndarray] | None
     # d is the label d_mean (None if absent).
     d: np.ndarray | None
-    # model is the model score map (None if absent).
-    model: np.ndarray | None = None
-    # model_threshold is the model's operating threshold from the npz meta (None: absent).
-    model_threshold: float | None = None
+    # scores are the maps of the scores sources by name (absent: no map).
+    scores: dict[str, ScoreMap] = field(default_factory=dict)
 
 
 def overlay_mask(ov: Overlay, maps: PictureMaps, t_label: float) -> tuple[np.ndarray, str] | None:
@@ -603,13 +633,15 @@ def overlay_mask(ov: Overlay, maps: PictureMaps, t_label: float) -> tuple[np.nda
             return None
         t = ov.threshold if ov.threshold is not None else t_label
         return maps.d.astype(np.float32) > t, f"label (d>{t:g})"
-    if ov.name == "model":
-        if maps.model is None:
+    if ov.name not in BITS_MAPS:
+        sm = maps.scores.get(ov.name)
+        if sm is None:
             return None
-        t = ov.threshold if ov.threshold is not None else maps.model_threshold
+        t = ov.threshold if ov.threshold is not None else sm.threshold
         if t is None:
-            raise SystemExit("model overlay: the scores npz meta has no threshold; give model:<t>")
-        return maps.model.astype(np.float32) > t, f"model (p>{t:g})"
+            raise SystemExit(f"{ov.name} overlay: the scores npz meta has no threshold; give {ov.name}:<t>")
+        ran = "" if sm.model is None else f", {'B' if sm.model == MODEL_B else 'A'} ran"
+        return sm.values.astype(np.float32) > t, f"{ov.name} (p>{t:g}{ran})"
     if maps.bits is None or ov.name not in maps.bits:
         return None
     a = maps.bits[ov.name].astype(np.float32)
@@ -721,19 +753,57 @@ def parse_map_source(spec: str) -> tuple[str, str]:
     return spec, DEFAULT_SCORE_KEY
 
 
+# ScoresSources are named scores npz files and their keys; a bare (path, key) is the "model" source.
+ScoresSources = dict[str, tuple[Path, str]] | tuple[Path, str] | None
+
+
+def scores_sources(scores: ScoresSources) -> dict[str, tuple[Path, str]]:
+    """scores_sources returns the named scores sources (a bare (path, key) is named MODEL_SCORES)."""
+    if scores is None:
+        return {}
+    if isinstance(scores, tuple):
+        return {MODEL_SCORES: scores}
+    return dict(scores)
+
+
+def _score_maps(
+    path: Path, key: str, bits_path: Path | None, rows: dict[int, int], allow_missing: bool
+) -> dict[int, ScoreMap]:
+    """_score_maps returns per wanted PTS the map of one scores npz with its threshold and model (see picture_arrays)."""
+    srows = model_rows(path, bits_path, rows, allow_missing)
+    got = _read_rows(path, (key, "model"), list(srows.values()))
+    r = NpzReader(path)
+    try:
+        meta = r.meta()
+    finally:
+        r.close()
+    default, by_model = meta_threshold(meta), model_meta_thresholds(meta)
+    out = {}
+    for p, i in srows.items():
+        e = got.get(i, {})
+        if key not in e:
+            continue
+        model = int(e["model"]) if "model" in e else None
+        t = by_model.get(model, default) if by_model is not None and model is not None else default
+        out[p] = ScoreMap(e[key], t, model)
+    return out
+
+
 def picture_arrays(
     bits_path: Path | None,
     labels_path: Path | None,
     want: list[int],
-    scores: tuple[Path, str] | None = None,
+    scores: ScoresSources = None,
     rows: dict[int, int] | None = None,
     allow_missing_scores: bool = False,
 ) -> dict[int, PictureMaps]:
-    """picture_arrays returns per wanted PTS the bits maps, the label d_mean and the model map (None if absent).
+    """picture_arrays returns per wanted PTS the bits maps, the label d_mean and the scores maps (None if absent).
 
     rows gives the bits row of each PTS (from a selection); without it the
-    first bits row with the PTS is used. The model map is joined to that
-    bits row by PTS and decode index (see model_rows).
+    first bits row with the PTS is used. A scores map is joined to that
+    bits row by PTS and decode index (see model_rows). Its threshold is the
+    npz meta operating point; with per-model thresholds (threshold,
+    threshold_b) and a model column, that of the model that ran.
     """
     have_bits = bits_path is not None and bits_path.exists()
     if rows is None:
@@ -749,18 +819,17 @@ def picture_arrays(
     labels: dict[int, dict[str, np.ndarray]] = {}
     if labels_path is not None and labels_path.exists():
         labels = _rows_by_pts(labels_path, ("d_mean",), want)
-    model: dict[int, np.ndarray] = {}
-    threshold = None
-    if scores is not None:
-        if scores[0].exists():
-            srows = model_rows(scores[0], bits_path if have_bits else None, rows or {p: -1 for p in want},
-                               allow_missing_scores)
-            got = _read_rows(scores[0], (scores[1],), list(srows.values()))
-            model = {p: got[i][scores[1]] for p, i in srows.items() if scores[1] in got.get(i, {})}
-            threshold = npz_meta_threshold(scores[0])
+    maps: dict[str, dict[int, ScoreMap]] = {}
+    for name, (path, key) in scores_sources(scores).items():
+        if path.exists():
+            maps[name] = _score_maps(path, key, bits_path if have_bits else None, rows or {p: -1 for p in want},
+                                     allow_missing_scores)
         else:
-            log.warning("%s missing; no model overlay", scores[0])
-    return {p: PictureMaps(bits.get(p), labels.get(p, {}).get("d_mean"), model.get(p), threshold) for p in want}
+            log.warning("%s missing; no %s overlay", path, name)
+    return {
+        p: PictureMaps(bits.get(p), labels.get(p, {}).get("d_mean"), {n: m[p] for n, m in maps.items() if p in m})
+        for p in want
+    }
 
 
 def panel_size(w: int, h: int, width: int, sar: Fraction) -> tuple[int, int]:
@@ -857,8 +926,8 @@ class FrameJob:
     # bits, labels are the npz files for overlays (None if absent).
     bits: Path | None
     labels: Path | None
-    # scores is the model scores npz and its key (None if absent).
-    scores: tuple[Path, str] | None
+    # scores are the named scores npz files and their keys (a bare (path, key) is the "model" source; None: none).
+    scores: ScoresSources
     # pts are the pictures to render.
     pts: list[int]
     # notes are optional per-PTS title suffixes.
@@ -880,6 +949,10 @@ def render_frames(
     """render_frames writes one triptych PNG per picture of a job and returns the paths."""
     if len(overlays) > len(OVERLAY_COLOURS):
         raise SystemExit(f"at most {len(OVERLAY_COLOURS)} overlays")
+    names = scores_sources(job.scores)
+    for ov in overlays:
+        if ov.name not in MASK_NAMES and ov.name not in names:
+            raise SystemExit(f"overlay {ov.name}: not a mask or a --scores name ({sorted(names)})")
     want = [int(p) & common.PTS_MASK for p in job.pts]
     with ProcessPoolExecutor(max_workers=2) as ex:
         fd = ex.submit(collect_frames, str(job.damaged), want)
@@ -917,12 +990,28 @@ def render_frames(
     return written
 
 
-def _scores_source(spec: str | None, rec: str | None, k: int | None, data: Path) -> tuple[Path, str] | None:
-    """_scores_source resolves a --scores "pattern[:key]" for one realisation ({rec}, {k}, {data})."""
-    if not spec:
-        return None
-    pattern, key = parse_map_source(spec)
-    return Path(pattern.format(rec=rec, k=k, data=data)).expanduser(), key
+def parse_named_source(spec: str) -> tuple[str, str]:
+    """parse_named_source splits a --scores "[NAME=]pattern[:key]" into the name (default MODEL_SCORES) and the rest."""
+    name, sep, rest = spec.partition("=")
+    if sep and _score_name(name) and rest:
+        return name, rest
+    return MODEL_SCORES, spec
+
+
+def _scores_source(
+    specs: list[str] | str | None, rec: str | None, k: int | None, data: Path
+) -> dict[str, tuple[Path, str]]:
+    """_scores_source resolves --scores "[NAME=]pattern[:key]" values for one realisation ({rec}, {k}, {data})."""
+    if not specs:
+        return {}
+    out = {}
+    for spec in [specs] if isinstance(specs, str) else specs:
+        name, rest = parse_named_source(spec)
+        if name in out or name in BITS_MAPS or name == "label":
+            raise SystemExit(f"--scores {spec}: duplicate or reserved name {name!r}")
+        pattern, key = parse_map_source(rest)
+        out[name] = (Path(pattern.format(rec=rec, k=k, data=data)).expanduser(), key)
+    return out
 
 
 def frames(opts: argparse.Namespace) -> None:
@@ -1214,41 +1303,73 @@ def picture_f1(y: np.ndarray, pred: np.ndarray) -> np.ndarray:
     return np.where(den > 0, 2 * tp / np.maximum(den, 1), 1.0)
 
 
+@dataclass(frozen=True)
+class OperatingPoint:
+    """OperatingPoint is how the rank tool thresholds one score."""
+
+    # threshold is the threshold (of model A for a scores npz with per-model thresholds).
+    threshold: float
+    # strict predicts score > threshold, else score >= threshold.
+    strict: bool
+    # source tells where the threshold came from.
+    source: str
+    # by_model gives the threshold of every model value of the npz's model column (None: threshold for all).
+    by_model: dict[int, float] | None = None
+
+
+def _npz_meta(path: Path) -> dict[str, object]:
+    """_npz_meta returns the meta of an npz."""
+    r = NpzReader(path)
+    try:
+        return r.meta()
+    finally:
+        r.close()
+
+
 def rank_operating_points(
     scores: list[RankScore], data: Path, realisations: list[tuple[str, int]], eval_json: Path | None
-) -> dict[str, tuple[float, bool, str]]:
-    """rank_operating_points returns per score (threshold, strict, source); strict predicts score > threshold.
+) -> dict[str, OperatingPoint]:
+    """rank_operating_points returns the operating point of every score.
 
     A scores npz (the model) is thresholded like everywhere else, p > t, at
     @threshold or else its npz meta threshold (the operating point chosen
-    on inner validation; every realisation must agree). It is never tuned
-    on the test set. A bits map (a baseline without an operating point)
-    uses @threshold or else the best-F1 point of the reach subset in
-    eval_json, score >= t (the threshold semantics of metrics.best_f1_point).
+    on inner validation; every realisation must agree); with per-model
+    thresholds (m2vcrun with frames: threshold, threshold_b) each picture
+    uses that of the model that ran. It is never tuned on the test set. A
+    bits map (a baseline without an operating point) uses @threshold or
+    else the best-F1 point of the reach subset in eval_json, score >= t
+    (the threshold semantics of metrics.best_f1_point).
     """
     out = {}
     for s in scores:
         model = s.pattern != "bits"
         if s.threshold is not None:
-            out[s.name] = (s.threshold, model, "spec")
+            out[s.name] = OperatingPoint(s.threshold, model, "spec")
         elif model:
-            found = {
-                (rec, k): npz_meta_threshold(Path(s.pattern.format(rec=rec, k=k, data=data)).expanduser())
-                for rec, k in realisations
-            }
+            metas = {(rec, k): _npz_meta(Path(s.pattern.format(rec=rec, k=k, data=data)).expanduser())
+                     for rec, k in realisations}
+            found = {key: meta_threshold(m) for key, m in metas.items()}
+            per_model = {key: model_meta_thresholds(m) for key, m in metas.items()}
             values = set(found.values())
-            if len(values) != 1 or None in values:
-                raise SystemExit(f"{s.name}: npz meta thresholds missing or disagreeing {found}; give @threshold")
-            out[s.name] = (values.pop(), True, "npz meta threshold")
+            pm = {tuple(sorted(v.items())) if v else None for v in per_model.values()}
+            if len(values) != 1 or None in values or len(pm) != 1:
+                raise SystemExit(f"{s.name}: npz meta thresholds missing or disagreeing {found} {per_model}; "
+                                 "give @threshold")
+            by_model = pm.pop()
+            if by_model is None:
+                out[s.name] = OperatingPoint(values.pop(), True, "npz meta threshold")
+            else:
+                out[s.name] = OperatingPoint(values.pop(), True, "npz meta per-model thresholds", dict(by_model))
         elif eval_json is not None:
-            out[s.name] = (best_f1_threshold(eval_json.expanduser(), s.name), False, "best F1 (reach) in eval JSON")
+            out[s.name] = OperatingPoint(best_f1_threshold(eval_json.expanduser(), s.name), False,
+                                         "best F1 (reach) in eval JSON")
         else:
             raise SystemExit(f"{s.name}: give @threshold or --eval-json")
     return out
 
 
-def predict(v: np.ndarray, threshold: float, strict: bool) -> np.ndarray:
-    """predict thresholds a score map: v > t when strict, else v >= t."""
+def predict(v: np.ndarray, threshold: float | np.ndarray, strict: bool) -> np.ndarray:
+    """predict thresholds a score map: v > t when strict, else v >= t (t broadcasts, e.g. (n, 1, 1) per picture)."""
     v = v.astype(np.float32)
     return v > threshold if strict else v >= threshold
 
@@ -1272,7 +1393,7 @@ def rank(opts: argparse.Namespace) -> Path:
                 if not path.exists():
                     raise SystemExit(f"{s.name}: {path} missing")
     ops = rank_operating_points(scores, data, reals, opts.eval_json)
-    threshold = {name: op[0] for name, op in ops.items()}
+    threshold = {name: op.threshold for name, op in ops.items()}
     rows = []
     for rec, k in reals:
         log.info("scanning %s r%d", rec, k)
@@ -1287,8 +1408,15 @@ def rank(opts: argparse.Namespace) -> Path:
         def visitor(idx, y, s_mask, part, files=files):
             out = {}
             for s in scores:
-                v = part[s.key] if s.pattern == "bits" else files[s.name].rows(idx)
-                out[s.name] = picture_f1(y, predict(v, *ops[s.name][:2]) & s_mask)
+                op = ops[s.name]
+                t: float | np.ndarray = op.threshold
+                if s.pattern == "bits":
+                    v = part[s.key]
+                else:
+                    v = files[s.name].rows(idx)
+                    if op.by_model is not None:
+                        t = files[s.name].thresholds(idx, op)[:, None, None]
+                out[s.name] = picture_f1(y, predict(v, t, op.strict) & s_mask)
             return out
 
         visitor.columns = tuple(s.key for s in scores if s.pattern == "bits")
@@ -1329,7 +1457,9 @@ def rank(opts: argparse.Namespace) -> Path:
             "fold": opts.fold,
             **{
                 role: {"name": s.name, "pattern": s.pattern, "key": s.key, "threshold": threshold[s.name],
-                       "predict": ">" if ops[s.name][1] else ">=", "threshold_source": ops[s.name][2]}
+                       "predict": ">" if ops[s.name].strict else ">=", "threshold_source": ops[s.name].source,
+                       **({"threshold_by_model": {"A" if m == 0 else "B": t for m, t in ops[s.name].by_model.items()}}
+                          if ops[s.name].by_model else {})}
                 for role, s in (("a", opts.a), ("b", opts.b))
             },
             "label_threshold": opts.threshold,
@@ -1362,6 +1492,7 @@ class _JoinedMap:
             s_pts = r.load("pts").astype(np.int64) & common.PTS_MASK
             s_dec = r.load("decode_index").astype(np.int64) if "decode_index" in r else None
             self.values = r.load(key)
+            self.model = r.load("model").astype(np.int64) if "model" in r else None
         finally:
             r.close()
         self.path = path
@@ -1380,6 +1511,17 @@ class _JoinedMap:
         out = self.values[np.maximum(r, 0)].copy()
         out[r < 0] = 0
         return out
+
+    def thresholds(self, idx: np.ndarray, op: OperatingPoint) -> np.ndarray:
+        """thresholds returns per bits row of idx the threshold of the model that ran (op.threshold if unknown)."""
+        t = np.full(idx.size, op.threshold, np.float32)
+        if self.model is None or op.by_model is None:
+            return t
+        r = self.row[idx]
+        m = np.where(r >= 0, self.model[np.maximum(r, 0)], -1)
+        for value, cut in op.by_model.items():
+            t[m == value] = cut
+        return t
 
 
 # --- self-test ------------------------------------------------------------------------------
@@ -1439,18 +1581,37 @@ def selftest() -> None:
     rs = parse_rank_score("B3=bits:b3@0.25")
     assert (rs.name, rs.pattern, rs.key, rs.threshold) == ("B3", "bits", "b3", 0.25)
     p_map = np.array([[0.1, 0.6], [0.5, 0.9]], np.float16)
-    got = overlay_mask(parse_overlay("model"), PictureMaps(None, None, p_map, 0.5), 8.0)
+    got = overlay_mask(parse_overlay("model"), PictureMaps(None, None, {"model": ScoreMap(p_map, 0.5)}), 8.0)
     assert got is not None and got[0].tolist() == [[False, True], [False, True]] and got[1] == "model (p>0.5)"
-    got = overlay_mask(parse_overlay("model:0.05"), PictureMaps(None, None, p_map), 8.0)
+    got = overlay_mask(parse_overlay("model:0.05"), PictureMaps(None, None, {"model": ScoreMap(p_map)}), 8.0)
     assert got is not None and got[0].all()
     assert overlay_mask(parse_overlay("model"), PictureMaps(None, None), 8.0) is None
+    got = overlay_mask(parse_overlay("B"), PictureMaps(None, None, {"B": ScoreMap(p_map, 0.55, MODEL_B)}), 8.0)
+    assert got is not None and got[0].tolist() == [[False, True], [False, True]] and got[1] == "B (p>0.55, B ran)"
+    for bad in ("x-y", "lost:z"):
+        try:
+            parse_overlay(bad)
+        except argparse.ArgumentTypeError:
+            continue
+        raise AssertionError(f"accepted overlay {bad!r}")
     # Without model:t and without an npz meta threshold the model overlay fails (no silent 0.5).
     try:
-        overlay_mask(parse_overlay("model"), PictureMaps(None, None, p_map), 8.0)
+        overlay_mask(parse_overlay("model"), PictureMaps(None, None, {"model": ScoreMap(p_map)}), 8.0)
     except SystemExit:
         pass
     else:
         raise AssertionError("model overlay without a threshold was drawn")
+    assert parse_named_source("A={data}/a.npz:p") == ("A", "{data}/a.npz:p")
+    assert parse_named_source("/x/a=b.npz") == (MODEL_SCORES, "/x/a=b.npz")
+    src = _scores_source(["A=/d/{rec}.npz", "B=/d/b{k}.npz:q"], "r", 2, Path("/data"))
+    assert src == {"A": (Path("/d/r.npz"), DEFAULT_SCORE_KEY), "B": (Path("/d/b2.npz"), "q")}, src
+    assert _scores_source(["/d/x.npz"], "r", 0, Path("/data")) == {"model": (Path("/d/x.npz"), DEFAULT_SCORE_KEY)}
+    for bad in (["A=/a.npz", "A=/b.npz"], ["reach=/a.npz"]):
+        try:
+            _scores_source(bad, "r", 0, Path("/data"))
+        except SystemExit:
+            continue
+        raise AssertionError(f"accepted --scores {bad}")
     assert parse_map_source("{data}/r{k:02d}/pred.npz") == ("{data}/r{k:02d}/pred.npz", DEFAULT_SCORE_KEY)
     assert predict(np.array([0.5, 0.6]), 0.5, True).tolist() == [False, True]
     assert predict(np.array([0.5, 0.6]), 0.5, False).tolist() == [True, True]
@@ -1484,11 +1645,22 @@ def _selftest_rows() -> None:
         np.savez(sc, pts=pts[order], decode_index=dec[order], visible=vis[order],
                  meta=np.frombuffer(json.dumps({"threshold": 0.25}).encode(), np.uint8))
         got = picture_arrays(bits, None, [3003, 9009], (sc, "visible"), rows={3003: 3, 9009: 4})
-        assert np.array_equal(got[3003].bits["reach"], reach[3]) and np.array_equal(got[3003].model, vis[3])
-        assert np.array_equal(got[9009].model, vis[4]) and got[3003].model_threshold == 0.25
+        assert np.array_equal(got[3003].bits["reach"], reach[3]) and np.array_equal(got[3003].scores["model"].values, vis[3])
+        assert np.array_equal(got[9009].scores["model"].values, vis[4]) and got[3003].scores["model"].threshold == 0.25
+        assert got[3003].scores["model"].model is None
         # Without rows the first bits row with the PTS is used.
         got = picture_arrays(bits, None, [3003], (sc, "visible"))
-        assert np.array_equal(got[3003].bits["reach"], reach[1]) and np.array_equal(got[3003].model, vis[1])
+        assert np.array_equal(got[3003].bits["reach"], reach[1]) and np.array_equal(got[3003].scores["model"].values, vis[1])
+        # A model B file: per picture the threshold of the model that ran; named sources side by side.
+        models = np.array([0, 1, 1, 0, 1, 0], np.uint8)
+        scb = Path(d) / "predb.npz"
+        np.savez(scb, pts=pts, decode_index=dec, visible=vis, model=models,
+                 meta=np.frombuffer(json.dumps({"threshold": 0.25, "threshold_b": 0.6}).encode(), np.uint8))
+        got = picture_arrays(bits, None, [3003, 9009, 0], {"A": (sc, "visible"), "B": (scb, "visible")},
+                             rows={3003: 3, 9009: 4, 0: 0})
+        b = {p: got[p].scores["B"] for p in (3003, 9009, 0)}
+        assert (b[3003].model, b[3003].threshold, b[9009].model, b[9009].threshold) == (0, 0.25, 1, 0.6), b
+        assert b[0].model == 0 and np.array_equal(b[9009].values, vis[4]) and got[9009].scores["A"].threshold == 0.25
         # A scores file whose decode indices differ does not join (error unless allowed).
         bad = Path(d) / "bad.npz"
         np.savez(bad, pts=pts, decode_index=dec + 100, visible=vis)
@@ -1498,16 +1670,32 @@ def _selftest_rows() -> None:
             except ScoresJoinError:
                 assert not allow
                 continue
-            assert allow and got[9009].model is None
+            assert allow and "model" not in got[9009].scores
         # rank: a model is thresholded at its npz meta operating point (p > t) and
         # never falls back to a test-set best-F1 point; a bits map needs @t or --eval-json.
         a = parse_rank_score(f"A={d}/pred.npz")
-        assert rank_operating_points([a], Path(d), [("x", 0)], None) == {"A": (0.25, True, "npz meta threshold")}
+        assert rank_operating_points([a], Path(d), [("x", 0)], None) == {
+            "A": OperatingPoint(0.25, True, "npz meta threshold")}
+        ob = rank_operating_points([parse_rank_score(f"B={d}/predb.npz")], Path(d), [("x", 0)], None)["B"]
+        assert ob == OperatingPoint(0.25, True, "npz meta per-model thresholds", {0: 0.25, MODEL_B: 0.6}), ob
+        jm = _JoinedMap(scb, "visible", bits)
+        assert np.array_equal(jm.thresholds(np.arange(n), ob), np.float32([0.25, 0.6, 0.6, 0.25, 0.6, 0.25]))
+        assert np.array_equal(jm.thresholds(np.arange(n), OperatingPoint(0.3, True, "spec")), np.full(n, 0.3, np.float32))
+        cut = jm.thresholds(np.arange(n), ob)[:, None, None]
+        assert np.array_equal(predict(vis, cut, True), vis.astype(np.float32) > cut)
+        for metas in (({"threshold": 0.25, "threshold_b": 0.6}, {"threshold": 0.25}),):
+            for i, meta in enumerate(metas):
+                np.savez(Path(d) / f"m{i}.npz", pts=pts, meta=np.frombuffer(json.dumps(meta).encode(), np.uint8))
+            try:
+                rank_operating_points([parse_rank_score(f"M={d}/m{{k}}.npz")], Path(d), [("x", 0), ("x", 1)], None)
+            except SystemExit:
+                continue
+            raise AssertionError("accepted per-model thresholds in part of the files")
         ev = Path(d) / "eval.json"
         ev.write_text(json.dumps({"groups": {"all": {"mb": {"A": {"reach": {"best_f1_point": {"threshold": 0.1}}},
                                                              "B3": {"reach": {"best_f1_point": {"threshold": 0.2}}}}}}}))
         assert rank_operating_points([parse_rank_score("B3=bits:b3")], Path(d), [("x", 0)], ev) == {
-            "B3": (0.2, False, "best F1 (reach) in eval JSON")
+            "B3": OperatingPoint(0.2, False, "best F1 (reach) in eval JSON")
         }
         for spec, eval_json in ((f"A={d}/bad.npz", ev), ("B3=bits:b3", None)):
             try:
@@ -1550,8 +1738,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     f.add_argument("--select", type=Path, default=None, help="selection JSON (viz select / rank) to render instead of --pts")
     f.add_argument(
         "--scores",
-        default=None,
-        help="model scores npz[:key] for the model overlay (key default visible; {rec}, {k}, {data} expand)",
+        action="append",
+        default=[],
+        help="[NAME=]scores npz[:key] for the NAME overlay (default name model; key default visible; "
+             "{rec}, {k}, {data} expand; repeatable)",
     )
     f.add_argument("--damaged", type=Path, default=None, help="damaged TS (default: DATA/work/<rec>/r<k>/trim.ts)")
     f.add_argument("--clean", type=Path, default=None, help="clean TS (default: the registered recording)")
@@ -1565,7 +1755,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=[],
         help=(
             "masks to outline: label[:t] (d_mean > t), lost, reach, frac[:x], max[:x], b3[:x] "
-            "(>= x, default 0.5), model[:x] (p > x, default: npz meta threshold or 0.5); at most 3"
+            "(>= x, default 0.5), model[:x] or NAME[:x] of a --scores source (p > x, default: the npz meta "
+            "threshold of the model that ran); at most 3"
         ),
     )
     f.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD, help="label threshold t")

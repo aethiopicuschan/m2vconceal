@@ -27,10 +27,17 @@ for a recurrent model prop_value comes from the value source of the run
 (``label``: teacher-forced labels of bits.npz; another name: a source added
 with ``cache values``).
 
+Model B (``model="B"``) also reads the pixel features of the cache (``cache
+pix``) and trains and validates only on the pictures where the estimator
+would run it (b_ok: displayed, non-empty S, the frames of the picture and of
+its two anchors present and of the right size); its inputs are
+features.features_b_torch (feature schema 2). Model A ignores the pixel
+features and keeps every picture, as before.
+
 Usage (from the training directory)::
 
     python -m m2vconceal_train.dataset --selftest
-    python -m m2vconceal_train.dataset describe [--fold <fold>]
+    python -m m2vconceal_train.dataset describe [--fold <fold>] [--model B]
     python -m m2vconceal_train.dataset check --fold <fold> --count 32   # torch on device vs numpy features
     python -m m2vconceal_train.dataset bench --fold <fold> --batch 32 --batches 100
 """
@@ -98,6 +105,10 @@ class Part:
     prop: np.ndarray | None
     # pictures holds the per-picture arrays of pictures.npz.
     pictures: dict[str, np.ndarray]
+    # pix is pix.npy, float16 [M, 13, H, W], memory-mapped (None: not opened, model A).
+    pix: np.ndarray | None = None
+    # pix_pictures holds b_ok, has_frame [M] and pix_scalars [M, 4] of pix_pictures.npz (None: not opened).
+    pix_pictures: dict[str, np.ndarray] | None = None
 
     @property
     def size(self) -> int:
@@ -105,8 +116,12 @@ class Part:
         return int(self.planes.shape[0])
 
 
-def open_part(rec_id: str, k: int, values: str | None, data: Path | None = None) -> Part:
-    """open_part memory-maps the cache of a realisation; values names the prop source (None: none)."""
+def open_part(rec_id: str, k: int, values: str | None, data: Path | None = None, pix: bool = False) -> Part:
+    """open_part memory-maps the cache of a realisation; values names the prop source (None: none).
+
+    pix also opens the pixel features of model B, which must be current
+    (cache.pix_stale_reason).
+    """
     why = cache.stale_reason(rec_id, k, data)
     if why:
         raise RuntimeError(f"cache of {rec_id} r{k} is not current ({why}); run python -m m2vconceal_train.cache build")
@@ -122,7 +137,23 @@ def open_part(rec_id: str, k: int, values: str | None, data: Path | None = None)
         prop = np.load(d / m["values"][values]["file"], mmap_mode="r")
     with np.load(d / "pictures.npz") as z:
         pictures = {key: z[key] for key in z.files}
-    return Part(rec_id, k, m, np.load(d / "planes.npy", mmap_mode="r"), prop, pictures)
+    part = Part(rec_id, k, m, np.load(d / "planes.npy", mmap_mode="r"), prop, pictures)
+    if pix:
+        why = cache.pix_stale_reason(rec_id, k, data)
+        if why:
+            raise RuntimeError(f"pixel features of {rec_id} r{k} are not current ({why}); run the pipeline step pix "
+                               "and python -m m2vconceal_train.cache pix")
+        part.pix = np.load(d / m["pix"]["file"], mmap_mode="r")
+        with np.load(d / m["pix"]["pictures"]) as z:
+            part.pix_pictures = {key: z[key] for key in z.files}
+    return part
+
+
+def b_ok(part: Part) -> np.ndarray:
+    """b_ok returns, per cached picture of a part opened with pix, whether model B runs for it."""
+    if part.pix_pictures is None:
+        raise RuntimeError(f"{part.rec_id} r{part.k}: the pixel features are not opened")
+    return part.pix_pictures["b_ok"].astype(bool)
 
 
 def inner_split(part: Part, val_fraction: float, buffer: int) -> tuple[np.ndarray, np.ndarray]:
@@ -144,8 +175,13 @@ class Split:
     train: np.ndarray
     # val holds (part, picture) pairs [n, 2] of the inner validation.
     val: np.ndarray
-    # params are the split parameters (val_fraction, buffer, holdout, values).
+    # params are the split parameters (val_fraction, buffer, holdout, values, model).
     params: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def model(self) -> str:
+        """model returns the model kind the split is made for (A unless the params say B)."""
+        return self.params.get("model", features.MODEL_A)
 
     @property
     def grid(self) -> tuple[int, int]:
@@ -165,6 +201,9 @@ class Split:
                 "cache_built": p.manifest["built"], "cache_sources": p.manifest["sources"],
                 "values": p.manifest["values"].get(self.params.get("values") or "", None),
             })
+            if self.model == features.MODEL_B:
+                per[-1]["b_ok"] = int(b_ok(p).sum())
+                per[-1]["pix"] = {key: v for key, v in p.manifest["pix"].items() if key != "transformed"}
         return {
             "fold": self.fold,
             "recordings": sorted({p.rec_id for p in self.parts}),
@@ -181,11 +220,13 @@ class Split:
 
 
 def load_split(fold: str, values: str | None, val_fraction: float = VAL_FRACTION, buffer: int = BUFFER,
-               holdout: bool = True, data: Path | None = None, recordings: list[str] | None = None) -> Split:
+               holdout: bool = True, data: Path | None = None, recordings: list[str] | None = None,
+               model: str = features.MODEL_A) -> Split:
     """load_split opens the caches of a fold and splits them.
 
     values names the prop source (None for non-recurrent models).
-    recordings restricts the fold's recordings (for smoke runs).
+    recordings restricts the fold's recordings (for smoke runs). For model B
+    the pixel features are opened and only b_ok pictures are kept.
     """
     if fold not in folds():
         raise KeyError(f"unknown fold {fold}")
@@ -195,8 +236,9 @@ def load_split(fold: str, values: str | None, val_fraction: float = VAL_FRACTION
         if outside:
             raise ValueError(f"recordings {sorted(outside)} are not training recordings of fold {fold}")
         recs = [r for r in recs if r in recordings]
-    parts = [open_part(rec, k, values, data) for rec in recs for k in range(registry.REALISATIONS)]
-    return make_split(fold, parts, values, val_fraction, buffer, holdout)
+    pix = features.check_model(model) == features.MODEL_B
+    parts = [open_part(rec, k, values, data, pix) for rec in recs for k in range(registry.REALISATIONS)]
+    return make_split(fold, parts, values, val_fraction, buffer, holdout, model)
 
 
 def value_weights(parts: list[Part], values: str | None) -> str | None:
@@ -217,8 +259,12 @@ def value_weights(parts: list[Part], values: str | None) -> str | None:
 
 
 def make_split(fold: str, parts: list[Part], values: str | None, val_fraction: float = VAL_FRACTION,
-               buffer: int = BUFFER, holdout: bool = True) -> Split:
-    """make_split splits opened parts into training and inner-validation pictures (see load_split)."""
+               buffer: int = BUFFER, holdout: bool = True, model: str = features.MODEL_A) -> Split:
+    """make_split splits opened parts into training and inner-validation pictures (see load_split).
+
+    The split of model B keeps the b_ok pictures of the same cut (the cut
+    and the buffer are positions of the clean trim, as for model A).
+    """
     grids = {tuple(p.manifest["grid"]) for p in parts}
     if len(grids) != 1:
         raise ValueError(f"the caches have several MB grids {grids}; batches need one")
@@ -228,11 +274,17 @@ def make_split(fold: str, parts: list[Part], values: str | None, val_fraction: f
             tr, va = inner_split(p, val_fraction, buffer)
         else:
             tr, va = np.arange(p.size), np.zeros(0, np.int64)
+        if features.check_model(model) == features.MODEL_B:
+            ok = b_ok(p)
+            tr, va = tr[ok[tr]], va[ok[va]]
         train.append(np.stack([np.full(tr.size, j), tr], 1))
         val.append(np.stack([np.full(va.size, j), va], 1))
     params = {"val_fraction": val_fraction, "buffer": buffer, "holdout": holdout, "values": values,
               "values_weights_sha256": value_weights(parts, values),
               "recordings": list(dict.fromkeys(p.rec_id for p in parts))}
+    if model != features.MODEL_A:
+        # Model A's params stay as they were, so that its data manifests do not change.
+        params["model"] = model
     return Split(fold, parts, np.concatenate(train).astype(np.int64), np.concatenate(val).astype(np.int64), params)
 
 
@@ -251,14 +303,20 @@ class HostBatch:
     prop: np.ndarray | None
     # pictures holds the per-picture columns of features.PICTURE_COLUMNS (and the metadata), [B, ...].
     pictures: dict[str, np.ndarray]
+    # pix is float16 [B, 13, H, W] and pix_scalars float32 [B, 4] (model B), or None.
+    pix: np.ndarray | None = None
+    pix_scalars: np.ndarray | None = None
 
 
 # PICTURE_KEYS are the pictures.npz arrays carried in a batch.
 PICTURE_KEYS = (*features.PICTURE_COLUMNS, "pts", "decode_index", "pattern", "position")
 
 
-def gather(parts: list[Part], index: np.ndarray, with_prop: bool) -> HostBatch:
-    """gather copies the pictures of index (pairs) from the memory maps; reads are sorted per part."""
+def gather(parts: list[Part], index: np.ndarray, with_prop: bool, with_pix: bool = False) -> HostBatch:
+    """gather copies the pictures of index (pairs) from the memory maps; reads are sorted per part.
+
+    with_pix also copies the pixel features (the parts must be opened with pix).
+    """
     index = np.asarray(index, np.int64)
     order = np.lexsort((index[:, 1], index[:, 0]))
     index = index[order]
@@ -267,6 +325,12 @@ def gather(parts: list[Part], index: np.ndarray, with_prop: bool) -> HostBatch:
     planes = np.empty((b, *p0.planes.shape[1:]), np.int16)
     prop = np.empty((b, *p0.planes.shape[2:]), np.float16) if with_prop else None
     pics = {key: np.empty((b, *p0.pictures[key].shape[1:]), p0.pictures[key].dtype) for key in PICTURE_KEYS}
+    pix = pix_scalars = None
+    if with_pix:
+        if p0.pix is None or p0.pix_pictures is None:
+            raise RuntimeError(f"{p0.rec_id} r{p0.k}: the pixel features are not opened")
+        pix = np.empty((b, *p0.pix.shape[1:]), np.float16)
+        pix_scalars = np.empty((b, p0.pix_pictures["pix_scalars"].shape[1]), np.float32)
     for j in np.unique(index[:, 0]).tolist():
         sel = np.flatnonzero(index[:, 0] == j)
         rows = index[sel, 1]
@@ -277,7 +341,11 @@ def gather(parts: list[Part], index: np.ndarray, with_prop: bool) -> HostBatch:
             prop[sel] = np.take(part.prop, rows, axis=0)
         for key in PICTURE_KEYS:
             pics[key][sel] = part.pictures[key][rows]
-    return HostBatch(index, planes, prop, pics)
+        if pix is not None and pix_scalars is not None:
+            assert part.pix is not None and part.pix_pictures is not None
+            pix[sel] = np.take(part.pix, rows, axis=0)
+            pix_scalars[sel] = part.pix_pictures["pix_scalars"][rows]
+    return HostBatch(index, planes, prop, pics, pix, pix_scalars)
 
 
 class Batches:
@@ -291,9 +359,13 @@ class Batches:
     def __init__(self, split: Split, index: np.ndarray, batch: int, shuffle: bool, seed: int = 0, epoch: int = 0,
                  with_prop: bool = False, drop_last: bool = False, limit: int | None = None, threads: int = 4,
                  prefetch: int = 8) -> None:
-        """__init__ plans the batches; nothing is read before iteration."""
+        """__init__ plans the batches; nothing is read before iteration.
+
+        The batches of a model B split carry the pixel features.
+        """
         self.parts = split.parts
         self.with_prop = with_prop
+        self.with_pix = split.model == features.MODEL_B
         self.threads = threads
         self.prefetch = prefetch
         order = np.arange(len(index))
@@ -315,7 +387,7 @@ class Batches:
             nxt = 0
             for _ in range(len(self.batches)):
                 while nxt < len(self.batches) and len(pending) < self.prefetch:
-                    pending.append(pool.submit(gather, self.parts, self.batches[nxt], self.with_prop))
+                    pending.append(pool.submit(gather, self.parts, self.batches[nxt], self.with_prop, self.with_pix))
                     nxt += 1
                 yield pending.pop(0).result()
 
@@ -327,7 +399,8 @@ def to_device(host: HostBatch, device: Any) -> dict[str, Any]:
     """to_device moves a host batch to the device and decodes it into torch columns.
 
     The result holds every column of features.COLUMNS (prop_value only when
-    the batch has it; zeros otherwise), and y (bool), d, b3 [B,H,W].
+    the batch has it; zeros otherwise), and y (bool), d, b3 [B,H,W]; with
+    the pixel features also pix [B,13,H,W] and pix_scalars [B,4].
     """
     import torch
 
@@ -353,12 +426,18 @@ def to_device(host: HostBatch, device: Any) -> dict[str, Any]:
             a = a.astype(np.int16)
         cols[name] = torch.from_numpy(np.ascontiguousarray(a)).to(device)
     cols["y"] = cols["y"] != 0
+    if host.pix is not None and host.pix_scalars is not None:
+        cols["pix"] = torch.from_numpy(host.pix).to(device)
+        cols["pix_scalars"] = torch.from_numpy(host.pix_scalars).to(device)
     return cols
 
 
-def inputs(cols: dict[str, Any], recurrent: bool) -> tuple[Any, Any, Any, Any]:
-    """inputs returns (x, s, mask, y) of decoded columns for a model with or without recurrence."""
-    x, s, mask = features.features_torch(cols, recurrent)
+def inputs(cols: dict[str, Any], recurrent: bool, model: str = features.MODEL_A) -> tuple[Any, Any, Any, Any]:
+    """inputs returns (x, s, mask, y) of decoded columns for a model of the kind with or without recurrence."""
+    if features.check_model(model) == features.MODEL_B:
+        x, s, mask = features.features_b_torch(cols, cols["pix"], cols["pix_scalars"], recurrent)
+    else:
+        x, s, mask = features.features_torch(cols, recurrent)
     return x, s, mask, cols["y"]
 
 
@@ -372,14 +451,17 @@ def check(split: Split, count: int, recurrent: bool, device: str, seed: int = 0)
     rng = np.random.default_rng(seed)
     pool = split.val if len(split.val) else split.train
     idx = pool[rng.choice(len(pool), min(count, len(pool)), replace=False)]
-    host = gather(split.parts, idx, recurrent)
+    host = gather(split.parts, idx, recurrent, split.model == features.MODEL_B)
     cols = to_device(host, device)
-    x, s, mask, y = inputs(cols, recurrent)
+    x, s, mask, y = inputs(cols, recurrent, split.model)
     ref = cache.decode_planes(host.planes)
     ref["prop_value"] = host.prop if host.prop is not None else np.zeros_like(ref["frac"])
     for c in features.PICTURE_COLUMNS:
         ref[c] = host.pictures[c]
-    x0, s0, m0 = features.features({c: ref[c] for c in features.COLUMNS}, recurrent)
+    if split.model == features.MODEL_B:
+        x0, s0, m0 = features.features_b({c: ref[c] for c in features.COLUMNS}, host.pix, host.pix_scalars, recurrent)
+    else:
+        x0, s0, m0 = features.features({c: ref[c] for c in features.COLUMNS}, recurrent)
     with torch.no_grad():
         out = {
             "pictures": int(len(idx)),
@@ -407,7 +489,7 @@ def bench(split: Split, batch: int, batches: int, device: str, recurrent: bool, 
     it = Batches(split, split.train, batch, shuffle=True, seed=1, with_prop=recurrent, limit=batches, threads=threads)
     t0 = time.monotonic()
     for host in it:
-        x, s, mask, y = inputs(to_device(host, device), recurrent)
+        x, s, mask, y = inputs(to_device(host, device), recurrent, split.model)
     if device == "mps":
         torch.mps.synchronize()
     t_dev = time.monotonic() - t0
@@ -482,7 +564,56 @@ def selftest() -> None:
     if torch.backends.mps.is_available():
         x1, s1, _, _ = inputs(to_device(host, "mps"), True)
         assert np.abs(x1.cpu().numpy() - x.numpy()).max() <= 1e-5
+    selftest_b()
     print("dataset selftest: passed")
+
+
+def selftest_b() -> None:
+    """selftest_b checks the model B split (b_ok pictures only), the gathered pixel features and the B inputs."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as t:
+        data = Path(t)
+        cols = cache.write_synthetic(data, "synthetic", 0, n=40, empty_s=(2,))
+        cache.build_one("synthetic", 0, data, budget_gb=1, reserve_gb=0)
+        want = cache.write_synthetic_pix(data, "synthetic", 0, cols)
+        cache.add_pix("synthetic", 0, data, budget_gb=1, reserve_gb=0)
+        a = open_part("synthetic", 0, cache.LABEL_VALUES, data)
+        b = open_part("synthetic", 0, cache.LABEL_VALUES, data, pix=True)
+        assert a.pix is None and b.pix is not None
+        sa = make_split("synthetic", [a], cache.LABEL_VALUES, 0.25, 2)
+        sb = make_split("synthetic", [b], cache.LABEL_VALUES, 0.25, 2, model=features.MODEL_B)
+        ok = b_ok(b)
+        assert 0 < ok.sum() < ok.size and sb.model == "B" and sa.model == "A" and "model" not in sa.params
+        assert sb.train[:, 1].tolist() == [i for i in sa.train[:, 1].tolist() if ok[i]]
+        assert sb.val[:, 1].tolist() == [i for i in sa.val[:, 1].tolist() if ok[i]]
+        assert sb.describe()["parts"][0]["b_ok"] == int(ok.sum())
+        idx = sb.train[:5]
+        host = gather(sb.parts, idx, True, True)
+        rows = b.pictures["row"][host.index[:, 1]]
+        assert host.pix is not None and host.pix_scalars is not None
+        assert np.array_equal(host.pix.view(np.int16), want["pix"][rows].view(np.int16))
+        assert np.array_equal(host.pix_scalars, want["pix_scalars"][rows])
+        for recurrent in (False, True):
+            x, s, mask, _ = inputs(to_device(host, "cpu"), recurrent, features.MODEL_B)
+            ref = cache.decode_planes(host.planes)
+            ref["prop_value"] = host.prop
+            for c in features.PICTURE_COLUMNS:
+                ref[c] = host.pictures[c]
+            x0, s0, m0 = features.features_b({c: ref[c] for c in features.COLUMNS}, host.pix, host.pix_scalars,
+                                             recurrent)
+            assert x.shape[1:2] == (features.sizes(recurrent, "B")[0],) and s.shape[1] == features.sizes(recurrent, "B")[1]
+            assert np.abs(x.numpy() - x0).max() <= 1e-6 and np.abs(s.numpy() - s0).max() <= 1e-6
+            assert np.array_equal(mask.numpy(), m0)
+        assert all(h.pix is not None for h in Batches(sb, sb.train, 4, shuffle=True, threads=1))
+        assert all(h.pix is None for h in Batches(sa, sa.train, 4, shuffle=True, threads=1))
+        assert check(sb, 8, True, "cpu")["ok"]
+        try:
+            gather(sa.parts, idx, False, True)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("pixel features gathered from a part without them")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -494,6 +625,7 @@ def main(argv: list[str] | None = None) -> int:
         p = sub.add_parser(name)
         p.add_argument("--fold", default=None, help="a registry fold or all (default: the registry's first fold)")
         p.add_argument("--values", default=None, help="value source (recurrent models), e.g. label")
+        p.add_argument("--model", choices=features.MODELS, default=features.MODEL_A, help="model kind (default A)")
         p.add_argument("--recordings", nargs="*", help="restrict the fold's recordings")
         p.add_argument("--device", default="mps")
         p.add_argument("--count", type=int, default=32)
@@ -511,7 +643,7 @@ def main(argv: list[str] | None = None) -> int:
         fold = check_fold(args.fold)
     except KeyError as e:
         parser.error(e.args[0])
-    split = load_split(fold, args.values, recordings=args.recordings)
+    split = load_split(fold, args.values, recordings=args.recordings, model=args.model)
     if args.command == "describe":
         doc = split.describe()
         doc["parts"] = [{k: v for k, v in p.items() if k not in ("cache_sources", "values")} for p in doc["parts"]]

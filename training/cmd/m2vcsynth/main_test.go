@@ -32,6 +32,8 @@ func TestRun(t *testing.T) {
 		{name: "unknown flag", args: []string{"-o", filepath.Join(dir, "e.ts"), "-x"}, wantErr: true},
 		{name: "unwritable output", args: []string{"-o", filepath.Join(dir, "none", "f.ts")}, wantErr: true},
 		{name: "unwritable labels", args: []string{"-o", filepath.Join(dir, "g.ts"), "-labels", filepath.Join(dir, "none", "g.npz")}, wantErr: true},
+		{name: "with frames", args: []string{"-o", filepath.Join(dir, "h.ts"), "-frames", filepath.Join(dir, "h.bin")}},
+		{name: "unwritable frames", args: []string{"-o", filepath.Join(dir, "i.ts"), "-frames", filepath.Join(dir, "none", "i.bin")}, wantErr: true},
 	}
 	for _, tc := range testcases {
 		t.Run(tc.name, func(t *testing.T) {

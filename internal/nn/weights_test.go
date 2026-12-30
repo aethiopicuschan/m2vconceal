@@ -205,7 +205,8 @@ func TestParseErrors(t *testing.T) {
 		{name: "fractional channels", data: file(with("channels", 3.0001), values), want: "unmarshal JSON"},
 		{name: "large feature schema", data: file(with("feature_schema", nn.MaxFeatureSchema+1), values), want: "feature schema 2147483648"},
 		{name: "too many values", data: file(huge.header(), nil), want: "4306788417 tensor values, more than 16777216"},
-		{name: "model", data: file(with("model", "B"), values), want: `model "B"`},
+		{name: "model", data: file(with("model", "C"), values), want: `model "C", want "A" or "B"`},
+		{name: "model in lower case", data: file(with("model", "b"), values), want: `model "b"`},
 		{name: "feature schema", data: file(with("feature_schema", 0), values), want: "feature schema 0"},
 		{name: "channels", data: file(with("channels", 0), values), want: "0 input channels"},
 		{name: "scalars", data: file(with("scalars", nn.MaxChannels+1), values), want: "4097 scalars"},
@@ -256,6 +257,17 @@ type headerCases struct {
 		// Valid reports whether the header is valid.
 		Valid bool `json:"valid"`
 	} `json:"cases"`
+}
+
+func TestParse_ModelB(t *testing.T) {
+	t.Parallel()
+
+	h := small.header()
+	h["model"], h["feature_schema"] = nn.ModelB, 2
+	w, err := nn.Parse(file(h, small.values(rand.New(rand.NewPCG(3, 4)))))
+	require.NoError(t, err)
+	assert.Equal(t, nn.ModelB, w.Header.Model)
+	assert.Equal(t, 2, w.Header.FeatureSchema)
 }
 
 func TestParseHeaderCases(t *testing.T) {

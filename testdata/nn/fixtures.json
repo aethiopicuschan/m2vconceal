@@ -4,6 +4,7 @@
  "cases": [
   {
    "name": "c8-9x7",
+   "model": "A",
    "weights": "c8-9x7.m2vcnn",
    "data": "c8-9x7.bin",
    "height": 7,
@@ -64,6 +65,7 @@
   },
   {
    "name": "c24-9x7",
+   "model": "A",
    "weights": "c24-9x7.m2vcnn",
    "data": "c24-9x7.bin",
    "height": 7,
@@ -124,6 +126,7 @@
   },
   {
    "name": "c10-5x13",
+   "model": "A",
    "weights": "c10-5x13.m2vcnn",
    "data": "c10-5x13.bin",
    "height": 13,
@@ -184,6 +187,7 @@
   },
   {
    "name": "c24-90x68",
+   "model": "A",
    "weights": "c24-90x68.m2vcnn",
    "data": "c24-90x68.bin",
    "height": 68,
@@ -239,6 +243,128 @@
       90
      ],
      "offset": 287704
+    }
+   ]
+  },
+  {
+   "name": "b8-9x7",
+   "model": "B",
+   "weights": "b8-9x7.m2vcnn",
+   "data": "b8-9x7.bin",
+   "height": 7,
+   "grid_width": 9,
+   "samples": 2,
+   "arrays": [
+    {
+     "name": "x",
+     "dtype": "<f2",
+     "shape": [
+      2,
+      34,
+      7,
+      9
+     ],
+     "offset": 0
+    },
+    {
+     "name": "s",
+     "dtype": "<f4",
+     "shape": [
+      2,
+      20
+     ],
+     "offset": 8568
+    },
+    {
+     "name": "mask",
+     "dtype": "|u1",
+     "shape": [
+      2,
+      7,
+      9
+     ],
+     "offset": 8728
+    },
+    {
+     "name": "z",
+     "dtype": "<f4",
+     "shape": [
+      2,
+      7,
+      9
+     ],
+     "offset": 8854
+    },
+    {
+     "name": "p",
+     "dtype": "<f4",
+     "shape": [
+      2,
+      7,
+      9
+     ],
+     "offset": 9358
+    }
+   ]
+  },
+  {
+   "name": "b24-9x7",
+   "model": "B",
+   "weights": "b24-9x7.m2vcnn",
+   "data": "b24-9x7.bin",
+   "height": 7,
+   "grid_width": 9,
+   "samples": 2,
+   "arrays": [
+    {
+     "name": "x",
+     "dtype": "<f2",
+     "shape": [
+      2,
+      35,
+      7,
+      9
+     ],
+     "offset": 0
+    },
+    {
+     "name": "s",
+     "dtype": "<f4",
+     "shape": [
+      2,
+      21
+     ],
+     "offset": 8820
+    },
+    {
+     "name": "mask",
+     "dtype": "|u1",
+     "shape": [
+      2,
+      7,
+      9
+     ],
+     "offset": 8988
+    },
+    {
+     "name": "z",
+     "dtype": "<f4",
+     "shape": [
+      2,
+      7,
+      9
+     ],
+     "offset": 9114
+    },
+    {
+     "name": "p",
+     "dtype": "<f4",
+     "shape": [
+      2,
+      7,
+      9
+     ],
+     "offset": 9618
     }
    ]
   }

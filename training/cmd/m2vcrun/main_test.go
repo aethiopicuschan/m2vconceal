@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -17,11 +18,14 @@ import (
 
 	"github.com/aethiopicuschan/m2vconceal"
 	"github.com/aethiopicuschan/m2vconceal/internal/feature"
+	"github.com/aethiopicuschan/m2vconceal/internal/grid"
 	"github.com/aethiopicuschan/m2vconceal/internal/inspect"
+	"github.com/aethiopicuschan/m2vconceal/internal/pixel"
 	"github.com/aethiopicuschan/m2vconceal/internal/state"
 	"github.com/aethiopicuschan/m2vconceal/internal/weights"
 	"github.com/aethiopicuschan/m2vconceal/training/internal/es"
 	"github.com/aethiopicuschan/m2vconceal/training/internal/extract"
+	"github.com/aethiopicuschan/m2vconceal/training/internal/frames"
 	"github.com/aethiopicuschan/m2vconceal/training/internal/m2vtest"
 	"github.com/aethiopicuschan/m2vconceal/training/internal/npz"
 )
@@ -131,6 +135,16 @@ func TestRun(t *testing.T) {
 	require.NoError(t, os.WriteFile(list, []byte(chosen[0]+"\n\n"+chosen[1]+"\n7\n"), 0o644))
 	_, statErr := fs.Stat(weights.Files, weights.Path)
 	embedded := !errors.Is(statErr, fs.ErrNotExist)
+	// An embedded recurrent model B makes the Estimator recurrent even
+	// with a non-recurrent model A (New loads it without -frames too): the
+	// value channel and scalar then hold the written estimates. Model A
+	// does not read them, so only the dumped features change.
+	recurrentB := false
+	if _, err := fs.Stat(weights.Files, weights.PathB); !errors.Is(err, fs.ErrNotExist) {
+		w, err := weights.EmbeddedB()
+		require.NoError(t, err)
+		recurrentB = w.Header.Channels == feature.LayoutB.Channels
+	}
 	t.Cleanup(func() {
 		files, err := filepath.Glob(filepath.Join(dir, "*.tmp"))
 		assert.NoError(t, err)
@@ -195,7 +209,7 @@ func TestRun(t *testing.T) {
 			t.Parallel()
 
 			var log bytes.Buffer
-			err := run(tc.args, &log)
+			err := run(tc.args, nil, &log)
 			if tc.noModel {
 				assert.ErrorIs(t, err, m2vconceal.ErrNoModel)
 				return
@@ -235,6 +249,7 @@ func TestRun(t *testing.T) {
 			}
 			assert.Equal(t, threshold, meta["threshold"])
 			assert.Equal(t, recurrent, meta["recurrent"])
+			assert.Equal(t, recurrent || recurrentB, meta["estimator_recurrent"])
 			assert.Equal(t, float64(Schema), meta["schema"])
 			assert.Equal(t, "A", meta["model"].(map[string]any)["model"])
 			assert.Nil(t, meta["model"].(map[string]any)["tensors"])
@@ -251,7 +266,7 @@ func TestRun(t *testing.T) {
 			// The dumped inputs are those of the training data; with a
 			// recurrent model, the values are the written estimates.
 			all := plainFeatures
-			if tc.recurrent {
+			if tc.recurrent || recurrentB {
 				all = reference(t, stream, tc.args[3])
 			}
 			x, s := npz.Decode[float32](dump["x"].Data), npz.Decode[float32](dump["s"].Data)
@@ -306,9 +321,11 @@ func TestVisit(t *testing.T) {
 		name     string
 		index    int
 		output   state.Output
+		model    m2vconceal.Model
 		mismatch bool
 	}{
 		{name: "equal", index: 3, output: state.Output{Displayed: true, Lost: lost, Reach: reach}},
+		{name: "model B without frames", index: 3, output: state.Output{Displayed: true, Lost: lost, Reach: reach}, model: m2vconceal.ModelB, mismatch: true},
 		{name: "another picture", index: 2, output: state.Output{Displayed: true, Lost: lost, Reach: reach}, mismatch: true},
 		{name: "displayed", index: 3, output: state.Output{Lost: lost, Reach: reach}, mismatch: true},
 		{name: "lost", index: 3, output: state.Output{Displayed: true, Lost: []bool{true, true}, Reach: reach}, mismatch: true},
@@ -320,12 +337,13 @@ func TestVisit(t *testing.T) {
 			t.Parallel()
 
 			s := &session{config: config{tmp: t.TempDir(), level: 1}, result: result, index: 3}
+			s.result.Model = tc.model
 			defer func() {
 				if s.visible != nil {
 					assert.NoError(t, s.visible.Remove())
 				}
 			}()
-			err := s.visit(&extract.Picture{DecodeIndex: tc.index, PTS: 9, Output: &tc.output})
+			err := s.visit(&extract.Picture{DecodeIndex: tc.index, PTS: 9, Output: &tc.output, Grid: &grid.Grid{Width: 2, Height: 1}})
 			if tc.mismatch {
 				assert.ErrorIs(t, err, ErrMismatch)
 				return
@@ -355,7 +373,7 @@ func TestSource(t *testing.T) {
 func TestDumperSize(t *testing.T) {
 	t.Parallel()
 
-	d := &dumper{count: 5, dir: t.TempDir(), found: map[int64]bool{}}
+	d := &dumper{count: 5, dir: t.TempDir(), found: map[int64]bool{}, layout: feature.LayoutA}
 	defer func() {
 		assert.NoError(t, d.remove())
 	}()
@@ -371,4 +389,227 @@ func TestDumperSize(t *testing.T) {
 	assert.Equal(t, 1, d.otherSize)
 	assert.Equal(t, []int64{3, 9}, d.ptsList)
 	assert.Equal(t, []int32{1, 3}, d.decodeIndex)
+}
+
+// The weights files of model B of the tests: random weights of the parity
+// fixtures.
+const (
+	// plainWeightsB has 34 channels and 20 scalars.
+	plainWeightsB = "../../../testdata/nn/b8-9x7.m2vcnn"
+	// recurrentWeightsB has 35 channels and 21 scalars.
+	recurrentWeightsB = "../../../testdata/nn/b24-9x7.m2vcnn"
+)
+
+// pixReady returns, by decode index, whether m2vcdata -frames would
+// compute the pixel features of each written picture of the stream from
+// the frames (b_ok of pix.npz): a displayed picture with damage whose frame
+// and anchor frames are pixel.Ready. It pairs the frames as m2vcdata does.
+func pixReady(t *testing.T, stream []byte, frameStream []byte) (ready map[int32]bool) {
+	t.Helper()
+	ready = map[int32]bool{}
+	options := extract.Options{PID: -1, Frames: frames.NewPairer(bytes.NewReader(frameStream), frames.Options{}), Visit: func(p *extract.Picture) (err error) {
+		damaged := false
+		for i := range p.Output.Lost {
+			damaged = damaged || p.Output.Lost[i] || p.Output.Reach[i]
+		}
+		ready[int32(p.DecodeIndex)] = p.Output.Displayed && damaged && pixel.Ready(p.Frame, p.Anchors[0], p.Anchors[1], p.Grid.Width, p.Grid.Height)
+		return
+	}}
+	require.NoError(t, options.PrepareValues(bytes.NewReader(stream)))
+	_, err := extract.Run(bytes.NewReader(stream), nil, options)
+	require.NoError(t, err)
+	return
+}
+
+func TestRunFrames(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	input := filepath.Join(dir, "in.ts")
+	stream, pts := m2vtest.Synthesize(synthetic)
+	require.NoError(t, os.WriteFile(input, stream, 0o644))
+	frameStream := m2vtest.Frames(synthetic, pts)
+	framesPath := filepath.Join(dir, "frames.bin")
+	require.NoError(t, os.WriteFile(framesPath, frameStream, 0o644))
+	// Frames of another size fit no picture.
+	other := synthetic
+	other.Width++
+	otherPath := filepath.Join(dir, "other.bin")
+	require.NoError(t, os.WriteFile(otherPath, m2vtest.Frames(other, pts), 0o644))
+	garbage := filepath.Join(dir, "garbage.bin")
+	require.NoError(t, os.WriteFile(garbage, []byte("garbage"), 0o644))
+	ready := pixReady(t, stream, frameStream)
+	// The estimates of model A alone, which the pictures that model B does
+	// not estimate keep, as both models are not recurrent.
+	plainOut := filepath.Join(dir, "plain.npz")
+	require.NoError(t, run([]string{"-i", input, "-o", plainOut, "-weights", plainWeights}, nil, io.Discard))
+	plain := readArchive(t, plainOut)
+	n := plain["pts"].Shape[0]
+	assert.Equal(t, make([]byte, n), plain["model"].Data)
+	plainFeatures := reference(t, stream, "")
+	_, statErr := fs.Stat(weights.Files, weights.PathB)
+	embeddedB := !errors.Is(statErr, fs.ErrNotExist)
+	t.Cleanup(func() {
+		files, err := filepath.Glob(filepath.Join(dir, "*.tmp"))
+		assert.NoError(t, err)
+		assert.Empty(t, files)
+	})
+	out := func(name string) (path string) {
+		path = filepath.Join(dir, name)
+		return
+	}
+	testcases := []struct {
+		name  string
+		args  []string
+		stdin []byte
+		// recurrent reports a recurrent model B; none that the frames fit
+		// no picture.
+		recurrent, none bool
+		// dump is the archive of the dumped inputs, of model B if dumpB.
+		dump  string
+		dumpB bool
+		// embedded reports that model B is the embedded one.
+		embedded bool
+		invalid  bool
+		wantErr  bool
+		// pairing reports an error that wraps frames.ErrPairing.
+		pairing bool
+	}{
+		{name: "frames from a file", args: []string{"-i", input, "-o", out("a.npz"), "-weights", plainWeights, "-frames", framesPath, "-frame-weights", plainWeightsB}},
+		{
+			name: "frames from stdin in bands with recurrent model B and its inputs dumped", recurrent: true,
+			args:  []string{"-i", input, "-o", out("b.npz"), "-weights", plainWeights, "-frames", "-", "-frame-weights", recurrentWeightsB, "-parallelism", "3", "-dump-features", "1000", "-dump-o", out("b-dump.npz")},
+			stdin: frameStream, dump: out("b-dump.npz"), dumpB: true,
+		},
+		{
+			name: "inputs of model A dumped",
+			args: []string{"-i", input, "-o", out("c.npz"), "-weights", plainWeights, "-frames", framesPath, "-frame-weights", plainWeightsB, "-dump-features", "1000", "-dump-o", out("c-dump.npz"), "-dump-model", "A"},
+			dump: out("c-dump.npz"),
+		},
+		{name: "frames of another size", args: []string{"-i", input, "-o", out("d.npz"), "-weights", plainWeights, "-frames", otherPath, "-frame-weights", plainWeightsB}, none: true},
+		{name: "embedded model B", args: []string{"-i", input, "-o", out("e.npz"), "-weights", plainWeights, "-frames", framesPath}, embedded: true, wantErr: !embeddedB},
+		{name: "frame weights without weights", args: []string{"-i", input, "-o", out("p.npz"), "-frames", framesPath, "-frame-weights", plainWeightsB}, wantErr: true},
+		{name: "frames that do not belong to the input", args: []string{"-i", input, "-o", out("q.npz"), "-weights", plainWeights, "-frames", "-", "-frame-weights", plainWeightsB}, stdin: []byte(frames.Magic), pairing: true},
+		{name: "frame weights without frames", args: []string{"-i", input, "-o", out("f.npz"), "-weights", plainWeights, "-frame-weights", plainWeightsB}, wantErr: true},
+		{name: "unknown dump model", args: []string{"-i", input, "-o", out("g.npz"), "-weights", plainWeights, "-frames", framesPath, "-frame-weights", plainWeightsB, "-dump-features", "2", "-dump-o", out("g-dump.npz"), "-dump-model", "C"}, wantErr: true},
+		{name: "dump model without dump", args: []string{"-i", input, "-o", out("h.npz"), "-weights", plainWeights, "-dump-model", "A"}, wantErr: true},
+		{name: "dump model B without frames", args: []string{"-i", input, "-o", out("i.npz"), "-weights", plainWeights, "-dump-features", "2", "-dump-o", out("i-dump.npz"), "-dump-model", "B"}, wantErr: true},
+		{name: "missing frames", args: []string{"-i", input, "-o", out("j.npz"), "-weights", plainWeights, "-frames", out("none.bin"), "-frame-weights", plainWeightsB}, wantErr: true},
+		{name: "invalid frames", args: []string{"-i", input, "-o", out("k.npz"), "-weights", plainWeights, "-frames", garbage, "-frame-weights", plainWeightsB}, wantErr: true},
+		{name: "missing frame weights", args: []string{"-i", input, "-o", out("l.npz"), "-weights", plainWeights, "-frames", framesPath, "-frame-weights", out("none.m2vcnn")}, wantErr: true},
+		{name: "model A as model B", args: []string{"-i", input, "-o", out("m.npz"), "-weights", plainWeights, "-frames", framesPath, "-frame-weights", plainWeights}, invalid: true},
+		{name: "model B as model A", args: []string{"-i", input, "-o", out("n.npz"), "-weights", plainWeightsB, "-frames", framesPath, "-frame-weights", plainWeightsB}, invalid: true},
+		{name: "missing input", args: []string{"-i", out("none.ts"), "-o", out("o.npz"), "-weights", plainWeights, "-frames", framesPath, "-frame-weights", plainWeightsB}, wantErr: true},
+	}
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var log bytes.Buffer
+			err := run(tc.args, bytes.NewReader(tc.stdin), &log)
+			if tc.invalid {
+				assert.ErrorIs(t, err, m2vconceal.ErrInvalidWeights)
+				return
+			}
+			if tc.pairing {
+				assert.ErrorIs(t, err, frames.ErrPairing)
+				return
+			}
+			if tc.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err, log.String())
+			assert.Contains(t, log.String(), "model B for")
+			got := readArchive(t, tc.args[3])
+			for _, name := range []string{"pts", "decode_index", "displayed", "coding_type"} {
+				assert.Equal(t, plain[name], got[name], name)
+			}
+			models := got["model"].Data
+			require.Len(t, models, n)
+			indices := npz.Decode[int32](got["decode_index"].Data)
+			visible, plainVisible := halves(got["visible"]), halves(plain["visible"])
+			b := 0
+			for row, m := range models {
+				// Model B ran where m2vcdata computes the pixel features,
+				// and for pictures without damage that it would run for.
+				index := indices[row]
+				if ready[index] && !tc.none {
+					assert.Equal(t, uint8(1), m, "picture %d", index)
+				}
+				if m == 0 {
+					assert.Equal(t, plainVisible[24*row:24*row+24], visible[24*row:24*row+24], "picture %d", index)
+					continue
+				}
+				b++
+				assert.Equal(t, uint8(1), m, "picture %d", index)
+				assert.False(t, tc.none, "picture %d", index)
+			}
+			if !tc.none {
+				assert.Greater(t, b, 10)
+			}
+			var meta map[string]any
+			require.NoError(t, json.Unmarshal(got["meta"].Data, &meta))
+			assert.Equal(t, "B", meta["model_b"].(map[string]any)["model"])
+			// The fixtures are not recurrent; the embedded model B is the
+			// trained one, whose header gives the variant.
+			recurrent := tc.recurrent
+			if tc.embedded {
+				w, err := weights.EmbeddedB()
+				require.NoError(t, err)
+				recurrent = w.Header.Channels == feature.LayoutB.Channels
+			}
+			assert.Equal(t, recurrent, meta["recurrent_b"])
+			assert.Equal(t, float64(feature.SchemaB), meta["feature_schema_b"])
+			assert.Equal(t, float64(b), meta["pictures"].(map[string]any)["model_b"])
+			if tc.embedded {
+				assert.Equal(t, "embedded", meta["frame_weights"])
+				assert.Empty(t, meta["frame_weights_sha256"])
+			} else {
+				assert.Len(t, meta["frame_weights_sha256"], 64)
+				assert.InDelta(t, 0.5, meta["threshold_b"], 0)
+			}
+			counts := meta["frame_counts"].(map[string]any)
+			assert.Equal(t, float64(len(pts)), counts["read"])
+			if tc.dump == "" {
+				return
+			}
+			dump := readArchive(t, tc.dump)
+			layout := feature.LayoutA
+			if tc.dumpB {
+				layout = feature.LayoutB
+			}
+			m := dump["x"].Shape[0]
+			assert.Equal(t, []int{m, layout.Channels, 4, 6}, dump["x"].Shape)
+			assert.Equal(t, []int{m, layout.Scalars}, dump["s"].Shape)
+			var dumpMeta map[string]any
+			require.NoError(t, json.Unmarshal(dump["meta"].Data, &dumpMeta))
+			assert.Len(t, dumpMeta["channels"], layout.Channels)
+			assert.Len(t, dumpMeta["scalars"], layout.Scalars)
+			assert.Equal(t, map[bool]string{false: "A", true: "B"}[tc.dumpB], dumpMeta["dump_model"])
+			assert.Equal(t, float64(layout.Schema), dumpMeta["feature_schema"])
+			// Every picture that ran a network was dumped or counted.
+			assert.Equal(t, meta["pictures"].(map[string]any)["network"], float64(m)+dumpMeta["other_model"].(float64))
+			x, s := npz.Decode[float32](dump["x"].Data), npz.Decode[float32](dump["s"].Data)
+			mbs := 24
+			for k, index := range npz.Decode[int32](dump["decode_index"].Data) {
+				f := plainFeatures[index]
+				assert.Equal(t, f.x[:layout.BaseChannels*mbs], x[k*layout.Channels*mbs:(k*layout.Channels+layout.BaseChannels)*mbs], "picture %d", index)
+				assert.Equal(t, f.s[:layout.BaseScalars], s[k*layout.Scalars:k*layout.Scalars+layout.BaseScalars], "picture %d", index)
+			}
+		})
+	}
+}
+
+func TestFrame(t *testing.T) {
+	t.Parallel()
+
+	s := &session{servedPTS: 9}
+	_, err := s.Frame(12)
+	assert.ErrorIs(t, err, ErrMismatch)
+	f, err := s.Frame(9)
+	require.NoError(t, err)
+	assert.Nil(t, f)
+	_, err = s.Frame(9)
+	assert.ErrorIs(t, err, ErrMismatch)
 }

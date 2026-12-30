@@ -24,14 +24,16 @@ var (
 	// out of range, or a slice row that no slice_start_code can code.
 	// Estimate leaves the Estimator unchanged.
 	ErrInvalidPicture = errors.New("m2vconceal: invalid picture")
-	// ErrNoModel reports that New was given no weights with WithWeights and
-	// that the module embeds none.
+	// ErrNoModel reports that New was given no weights of model A with
+	// WithWeights and that the module embeds none. Model B is optional and
+	// never causes it.
 	ErrNoModel = weights.ErrNoModel
 	// ErrInvalidWeights reports weights that cannot be used: a file that is
 	// not a valid weights file of the format "M2VCNN" version 1 (see
-	// training/README.md), a read error, a model trained for another label
-	// threshold than 8 (see Result.Visible), or a model made for other
-	// features than those of the package (another feature schema, or other
-	// numbers of input channels and scalars).
+	// training/README.md), a read error, weights of the other model (model
+	// B given with WithWeights, or model A with WithFrameWeights), a model
+	// trained for another label threshold than 8 (see Result.Visible), or a
+	// model made for other features than those of the package (another
+	// feature schema, or other numbers of input channels and scalars).
 	ErrInvalidWeights = nn.ErrInvalidWeights
 )

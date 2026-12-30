@@ -14,6 +14,12 @@
 // archive holds what a recurrent estimator sees (Output.PropValue). Values
 // are found by presentation time stamp, so the pictures whose time stamp is
 // ambiguous (Ambiguous) keep their reach instead.
+//
+// The decoded frames of the pictures (Options.Frames) can be given as
+// well. Run then stores the frame of every reference picture in the tracker,
+// as the Estimator of the root package does, and passes the frames of every
+// picture and of its anchors to Options.Visit, for the pixel features of
+// internal/pixel.
 package extract
 
 import (
@@ -29,6 +35,7 @@ import (
 	"github.com/aethiopicuschan/m2vconceal/internal/baseline"
 	"github.com/aethiopicuschan/m2vconceal/internal/feature"
 	"github.com/aethiopicuschan/m2vconceal/internal/grid"
+	"github.com/aethiopicuschan/m2vconceal/internal/pixel"
 	"github.com/aethiopicuschan/m2vconceal/internal/state"
 	"github.com/aethiopicuschan/m2vconceal/training/internal/es"
 	"github.com/aethiopicuschan/m2vconceal/training/internal/npz"
@@ -69,8 +76,17 @@ type Options struct {
 	Values Values
 	// Ambiguous holds the decode indices of the pictures whose time stamp
 	// does not tell them apart from other pictures, as Ambiguous returns
-	// them. Values are not looked up for them.
+	// them. Values are not looked up for them, and they get no frame.
 	Ambiguous map[int]bool
+	// Frames, if not nil, gives the decoded frames of the pictures. Run
+	// asks it for the frame of every picture that it steps the tracker with
+	// and that is displayed, and of every picture that it passes to
+	// Tracker.Skip, in decode order, if the time stamp of the picture is
+	// known. A picture in Ambiguous gets no frame, although its frame is
+	// asked for, so that it is used up. Run stores the frame of every
+	// reference picture with Tracker.SetFrame or Tracker.SkipFrame, and
+	// passes the frames to Visit (Picture.Frame and Picture.Anchors).
+	Frames FrameSource
 	// Visit, if not nil, is called for every picture that is written (or
 	// would be written, without an archive), in decode order, after its
 	// values were set. An error it returns ends Run.
@@ -84,6 +100,14 @@ type Options struct {
 	// a picture it steps with, Visit follows if the picture is written. An
 	// error it returns ends Run.
 	Source func(s *Source) (err error)
+}
+
+// FrameSource gives the decoded frames of pictures, as frames.Pairer does.
+type FrameSource interface {
+	// Frame returns the frame of the next picture in decode order that is
+	// presented at pts, or nil if there is none. The frame must stay valid
+	// until the next call.
+	Frame(pts int64) (f *pixel.Frame, err error)
 }
 
 // Source is a picture as Run passes it to the tracker, for Options.Source.
@@ -119,6 +143,12 @@ type Picture struct {
 	// Grid and Output describe the picture and its damage.
 	Grid   *grid.Grid
 	Output *state.Output
+	// Frame is the decoded frame of the picture, nil if Options.Frames is
+	// nil or gave none. Anchors are the frames of its anchors A1 and A2
+	// that the tracker holds (Tracker.Frames), nil where there is none.
+	// They must not be changed.
+	Frame   *pixel.Frame
+	Anchors [2]*pixel.Frame
 }
 
 // Counts tells what Run found.
@@ -188,6 +218,17 @@ type Counts struct {
 	// AnchorsAmbiguous counts those of AnchorsWithoutValues whose PTS is in
 	// Options.Ambiguous.
 	AnchorsAmbiguous int `json:"anchors_ambiguous_pts"`
+	// FramesPaired counts the pictures that got a frame from
+	// Options.Frames; FramesMissing those whose frame was asked for and
+	// that got none, or that have no PTS; FramesAmbiguous those whose frame
+	// was asked for but dropped since their PTS is ambiguous.
+	// AnchorsWithFrames counts the reference pictures whose frames the
+	// tracker stored. All are 0 without Options.Frames and then left out
+	// of the meta.
+	FramesPaired      int `json:"frames_paired,omitempty"`
+	FramesMissing     int `json:"frames_missing,omitempty"`
+	FramesAmbiguous   int `json:"frames_ambiguous_pts,omitempty"`
+	AnchorsWithFrames int `json:"anchors_with_frames,omitempty"`
 }
 
 // Run reads the transport stream r and writes the archive to w, or no
@@ -428,7 +469,59 @@ func (x *extractor) skip(pic *es.Picture, r *record) (err error) {
 			return
 		}
 	}
-	x.tracker.Skip(r.pts, r.dts, a)
+	if x.options.Frames == nil {
+		x.tracker.Skip(r.pts, r.dts, a)
+		return
+	}
+	f, err := x.frameOf(r)
+	if err != nil {
+		return
+	}
+	if x.tracker.SkipFrame(r.pts, r.dts, a, f) {
+		x.counts.AnchorsWithFrames++
+	}
+	return
+}
+
+// frameOf returns the frame of a picture from Options.Frames, or nil if it
+// has none or its PTS is unknown or ambiguous.
+func (x *extractor) frameOf(r *record) (f *pixel.Frame, err error) {
+	if r.pts < 0 {
+		x.counts.FramesMissing++
+		return
+	}
+	if f, err = x.options.Frames.Frame(r.pts); err != nil {
+		return
+	}
+	switch {
+	case x.options.Ambiguous[r.decodeIndex]:
+		f = nil
+		x.counts.FramesAmbiguous++
+	case f == nil:
+		x.counts.FramesMissing++
+	default:
+		x.counts.FramesPaired++
+	}
+	return
+}
+
+// frame takes the frames of a picture that the tracker stepped, if
+// Options.Frames is set: those of its anchors, and its own if it is
+// displayed, which the tracker stores if it is a reference picture.
+func (x *extractor) frame(r *record) (err error) {
+	if x.options.Frames == nil {
+		return
+	}
+	r.anchors[0], r.anchors[1] = x.tracker.Frames()
+	if !r.output.Displayed {
+		return
+	}
+	if r.frame, err = x.frameOf(r); err != nil || r.frame == nil {
+		return
+	}
+	if x.tracker.SetFrame(r.frame) {
+		x.counts.AnchorsWithFrames++
+	}
 	return
 }
 
@@ -483,6 +576,9 @@ func (x *extractor) picture(pic *es.Picture, r *record) (err error) {
 	if err = x.setValues(r); err != nil {
 		return
 	}
+	if err = x.frame(r); err != nil {
+		return
+	}
 	if g.Width != x.width || g.Height != x.height {
 		x.counts.Resized++
 		return
@@ -502,6 +598,8 @@ func (x *extractor) picture(pic *es.Picture, r *record) (err error) {
 			ActivityKnown: r.activityKnown,
 			Grid:          r.grid,
 			Output:        &r.output,
+			Frame:         r.frame,
+			Anchors:       r.anchors,
 		})
 	}
 	return

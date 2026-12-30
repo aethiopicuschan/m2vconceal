@@ -4,11 +4,14 @@
 //
 // Usage:
 //
-//	m2vcsynth -o synth.ts [-labels labels.npz] [-seed 1] [-gops 4] [-anchors 4] [-width 8] [-height 6]
+//	m2vcsynth -o synth.ts [-labels labels.npz] [-frames frames.bin] [-seed 1] [-gops 4] [-anchors 4] [-width 8] [-height 6]
 //
 // The labels archive has, like the labels of the pipeline, pts [N] and
 // random d_mean maps [N, rows, width] (float16, 0 to 16) for every picture
-// in the stream. Everything follows from the seed.
+// in the stream. -frames writes a decoded frame for every picture in
+// display order, in the protocol M2VCFRM1 of training/internal/frames, as
+// the input of m2vcdata -frames (m2vtest.Frames). Everything follows from
+// the seed.
 package main
 
 import (
@@ -38,6 +41,7 @@ func run(args []string, log io.Writer) (err error) {
 	flags.SetOutput(log)
 	output := flags.String("o", "", "output transport stream (required)")
 	labels := flags.String("labels", "", "output labels archive (optional)")
+	framesPath := flags.String("frames", "", "output stream of decoded frames (optional)")
 	var s m2vtest.Synthetic
 	flags.Uint64Var(&s.Seed, "seed", 1, "seed of the random choices")
 	flags.IntVar(&s.GOPs, "gops", 4, "number of groups of pictures")
@@ -67,6 +71,11 @@ func run(args []string, log io.Writer) (err error) {
 			return
 		}
 		if err = os.WriteFile(*labels, data, 0o644); err != nil {
+			return
+		}
+	}
+	if *framesPath != "" {
+		if err = os.WriteFile(*framesPath, m2vtest.Frames(s, pts), 0o644); err != nil {
 			return
 		}
 	}

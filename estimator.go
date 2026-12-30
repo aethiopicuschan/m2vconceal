@@ -3,6 +3,7 @@ package m2vconceal
 import (
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/aethiopicuschan/m2vsyntax"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/aethiopicuschan/m2vconceal/internal/grid"
 	"github.com/aethiopicuschan/m2vconceal/internal/inspect"
 	"github.com/aethiopicuschan/m2vconceal/internal/nn"
+	"github.com/aethiopicuschan/m2vconceal/internal/pixel"
 	"github.com/aethiopicuschan/m2vconceal/internal/state"
 )
 
@@ -41,44 +43,70 @@ func init() {
 
 // Estimator estimates how visibly broken the macroblocks of the pictures of
 // one video stream are. It follows the reference pictures of the decoder, so
-// it must see every picture of the stream in decode order, through Estimate
-// or Skip.
+// it must see every picture of the stream in decode order, through Estimate,
+// EstimateFrame, Skip or SkipFrame.
 //
 // An Estimator is not safe for concurrent use. Estimators are independent of
 // each other: streams can be estimated in parallel, one Estimator each.
 type Estimator struct {
-	// model runs the network.
-	model *nn.Model
-	// threshold is the operating point of the model.
-	threshold float32
-	// channels and scalars are the numbers of channels and scalars the
-	// model takes, prefixes of those of the feature package.
-	channels, scalars int
-	// recurrent reports that the model takes the propagated values, which
-	// the Estimator then sets from its own output.
+	// a is model A.
+	a network
+	// b is model B, nil without its weights.
+	b *network
+	// pixel computes the features of the decoded frames for model B; nil
+	// without model B.
+	pixel *pixel.Computer
+	// recurrent reports that a model takes the propagated values, which
+	// the Estimator then sets from the output of the model that produced
+	// each result.
 	recurrent bool
 	// auto computes the activity of the pictures.
 	auto baseline.Auto
-	// tracker follows the reference pictures.
+	// tracker follows the reference pictures and keeps their frames.
 	tracker *state.Tracker
 	// index is Result.Index of the next picture.
 	index int
 	// slices, x, s, mask and values are buffers reused from picture to
-	// picture: the slices for grid.Build, the channels and scalars of the
-	// network, its mask, and the values of a reference picture.
+	// picture: the slices for grid.Build, the channels and scalars of
+	// model A (all of feature schema 1), its mask, and the values of a
+	// reference picture.
 	slices []grid.Slice
 	x      []float32
 	s      [feature.Scalars]float32
 	mask   []bool
 	values []float32
+	// px and ps receive the pixel features of a picture, and xb and sb
+	// the input of model B (all of feature.LayoutB).
+	px, xb, sb []float32
+	ps         [pixel.Scalars]float32
+	// frame is the caller's frame during a call of EstimateFrame or
+	// SkipFrame, and empty between calls, so that the Estimator does not
+	// retain it.
+	frame pixel.Frame
 	// inspect, if not nil, receives the input of the network.
 	inspect inspect.Func
 }
 
-// New returns an Estimator that has seen no picture. It uses the weights
-// given with WithWeights, or else those embedded in the module, and returns
-// an error that wraps ErrNoModel if there are none, or ErrInvalidWeights if
-// they cannot be used.
+// network is a model with what the Estimator needs to know of its weights.
+type network struct {
+	// model runs the network.
+	model *nn.Model
+	// threshold is the operating point of the model.
+	threshold float32
+	// channels and scalars are the numbers of channels and scalars the
+	// model takes, prefixes of those of its layout.
+	channels, scalars int
+	// recurrent reports that the model takes the propagated values.
+	recurrent bool
+}
+
+// New returns an Estimator that has seen no picture. It uses the weights of
+// model A given with WithWeights, or else those embedded in the module, and
+// returns an error that wraps ErrNoModel if there are none, or
+// ErrInvalidWeights if they cannot be used. Model B, which EstimateFrame
+// runs, is optional: New uses the weights given with WithFrameWeights, or
+// else those embedded in the module, if any, and returns an error that
+// wraps ErrInvalidWeights if they cannot be used.
 func New(options ...Option) (e *Estimator, err error) {
 	o := defaultOptions()
 	for _, option := range options {
@@ -86,26 +114,58 @@ func New(options ...Option) (e *Estimator, err error) {
 			option(&o)
 		}
 	}
-	var w *nn.Weights
-	if o.weights != nil {
-		w, err = nn.Read(o.weights)
-	} else {
-		w, err = o.embedded()
+	wa, err := load(o.weights, o.embedded, nn.ModelA, feature.LayoutA)
+	if err != nil {
+		return
+	}
+	wb, err := load(o.frameWeights, o.embeddedB, nn.ModelB, feature.LayoutB)
+	if o.frameWeights == nil && errors.Is(err, ErrNoModel) {
+		// Model B is optional.
+		err = nil
 	}
 	if err != nil {
 		return
 	}
-	h := &w.Header
-	if err = compatible(h); err != nil {
+	e = &Estimator{a: newNetwork(wa, feature.LayoutA, o.parallelism), tracker: state.New()}
+	e.recurrent = e.a.recurrent
+	if wb != nil {
+		e.b = new(newNetwork(wb, feature.LayoutB, o.parallelism))
+		e.recurrent = e.recurrent || e.b.recurrent
+		e.pixel = pixel.New(pixel.Options{Bands: o.parallelism})
+		e.sb = make([]float32, feature.LayoutB.Scalars)
+	}
+	return
+}
+
+// load reads the weights of a model of the given kind from r, or else
+// takes the embedded ones, and checks that they fit the layout
+// (compatible).
+func load(r io.Reader, embedded func() (w *nn.Weights, err error), kind string, layout feature.Layout) (w *nn.Weights, err error) {
+	if r != nil {
+		w, err = nn.Read(r)
+	} else {
+		w, err = embedded()
+	}
+	if err != nil {
+		w = nil
 		return
 	}
-	e = &Estimator{
-		model:     nn.New(w, o.parallelism),
+	if err = compatible(&w.Header, kind, layout); err != nil {
+		w = nil
+	}
+	return
+}
+
+// newNetwork returns the network of w, whose input has the layout, running
+// in the given number of row bands.
+func newNetwork(w *nn.Weights, layout feature.Layout, bands int) (n network) {
+	h := &w.Header
+	n = network{
+		model:     nn.New(w, bands),
 		threshold: float32(h.Threshold),
 		channels:  h.Channels,
 		scalars:   h.Scalars,
-		recurrent: h.Channels == feature.Channels,
-		tracker:   state.New(),
+		recurrent: h.Channels == layout.Channels,
 	}
 	return
 }
@@ -115,38 +175,63 @@ func New(options ...Option) (e *Estimator, err error) {
 const labelThreshold = 8
 
 // compatible returns an error that wraps ErrInvalidWeights if a model with
-// the header h does not estimate what Result.Visible documents or does not
-// take the features of the feature package: it must be trained on the label
-// threshold labelThreshold, made for the same feature schema, and take
-// either all channels and scalars (recurrent) or all but the last of each.
-func compatible(h *nn.Header) (err error) {
+// the header h is not of the kind wanted (nn.ModelA for WithWeights,
+// nn.ModelB for WithFrameWeights), does not estimate what Result.Visible
+// documents, or does not take the input of the layout: it must be trained
+// on the label threshold labelThreshold, made for the feature schema of the
+// layout, and take either all channels and scalars of the layout
+// (recurrent) or all but the recurrent tail (Layout.NonRecurrent).
+func compatible(h *nn.Header, kind string, layout feature.Layout) (err error) {
+	channels, scalars := layout.NonRecurrent()
 	var detail string
 	switch {
+	case h.Model != kind:
+		detail = fmt.Sprintf("weights of model %s, want model %s (model A goes to WithWeights, model B to WithFrameWeights)", h.Model, kind)
 	case h.LabelThreshold != labelThreshold:
 		detail = fmt.Sprintf("model for the label threshold %v, want %d", h.LabelThreshold, labelThreshold)
-	case h.FeatureSchema != feature.Schema:
-		detail = fmt.Sprintf("model for feature schema %d, want %d", h.FeatureSchema, feature.Schema)
-	case h.Channels == feature.Channels && h.Scalars == feature.Scalars,
-		h.Channels == feature.Channels-1 && h.Scalars == feature.Scalars-1:
+	case h.FeatureSchema != layout.Schema:
+		detail = fmt.Sprintf("model %s for feature schema %d, want %d", kind, h.FeatureSchema, layout.Schema)
+	case h.Channels == layout.Channels && h.Scalars == layout.Scalars,
+		h.Channels == channels && h.Scalars == scalars:
 		return
 	default:
-		detail = fmt.Sprintf("model with %d input channels and %d scalars, want %d and %d, or %d and %d",
-			h.Channels, h.Scalars, feature.Channels-1, feature.Scalars-1, feature.Channels, feature.Scalars)
+		detail = fmt.Sprintf("model %s with %d input channels and %d scalars, want %d and %d, or %d and %d",
+			kind, h.Channels, h.Scalars, channels, scalars, layout.Channels, layout.Scalars)
 	}
 	err = errors.Join(ErrInvalidWeights, errors.New(detail))
 	return
 }
 
-// Threshold returns the operating point of the model on Result.Visible,
-// chosen in training: Visible.Mask(Threshold()) gives the macroblocks the
-// model calls visibly broken.
+// Threshold returns the operating point of model A on Result.Visible,
+// chosen in training: Visible.Mask(Threshold()) gives the macroblocks model
+// A calls visibly broken. Model B has its own; Result.Threshold gives that
+// of the model that produced a result.
 func (e *Estimator) Threshold() (t float32) {
-	t = e.threshold
+	t = e.a.threshold
+	return
+}
+
+// TakesFrames reports whether the Estimator has model B, so that
+// EstimateFrame and SkipFrame use the frames they are given. Without it,
+// they are Estimate and Skip, and a caller need not decode the stream or
+// hold pictures back for their frames.
+func (e *Estimator) TakesFrames() (ok bool) {
+	ok = e.b != nil
+	return
+}
+
+// Recurrent reports whether the Estimator carries its estimates of
+// reference pictures on to the pictures that predict from them: whether
+// model A or model B (if it has one) is recurrent. The values come from
+// whichever model produced the result of a reference picture; a model that
+// is not recurrent does not read them.
+func (e *Estimator) Recurrent() (ok bool) {
+	ok = e.recurrent
 	return
 }
 
 // Estimate takes the next picture in decode order and estimates how visibly
-// broken its macroblocks are.
+// broken its macroblocks are with model A.
 //
 // It returns an error that wraps ErrInvalidPicture if p contradicts itself,
 // and one that wraps ErrUnsupported if it is outside the scope of the
@@ -162,6 +247,37 @@ func (e *Estimator) Threshold() (t float32) {
 // Each call allocates the three maps of the Result and the per-macroblock
 // state of the tracking, about 0.5 MB for a picture of 1080 lines.
 func (e *Estimator) Estimate(p *Picture) (r Result, err error) {
+	r, err = e.estimate(p, nil)
+	return
+}
+
+// EstimateFrame is Estimate for a picture whose decoded frame f the caller
+// has: the decoder's output for exactly this picture, nil if there is none.
+// Pictures still come in decode order, so the caller, which gets the frames
+// in display order, pairs them to the coded pictures by their PTS and holds
+// the pictures back until their frames are out (see the package
+// documentation).
+//
+// Model B produces the result (Result.Model is ModelB) if the Estimator has
+// it (TakesFrames), the picture is displayed, f fits the picture (see
+// Frame), and the frames of the two reference pictures in front of it in
+// decode order are known: those that EstimateFrame or SkipFrame got for
+// them, with as many lines as f. Otherwise model A produces it, as Estimate
+// does, without an error: when f is nil or does not fit, a reference picture
+// went through Estimate or Skip or got no frame, after Reset, or for a
+// picture that is not displayed. Estimate and EstimateFrame can be mixed.
+//
+// The Estimator keeps a copy of the frame of every reference picture it
+// gets one for, damaged or not, and never retains f itself. With a
+// recurrent model, the Visible values of a reference picture become the
+// propagated values whichever model produced them.
+func (e *Estimator) EstimateFrame(p *Picture, f *Frame) (r Result, err error) {
+	r, err = e.estimate(p, f)
+	return
+}
+
+// estimate is Estimate with the frame f of the picture, nil for none.
+func (e *Estimator) estimate(p *Picture, f *Frame) (r Result, err error) {
 	if err = p.check(); err != nil {
 		return
 	}
@@ -195,8 +311,27 @@ func (e *Estimator) Estimate(p *Picture) (r Result, err error) {
 		Visible:           newMap(g.Width, g.Height),
 		Lost:              newMap(g.Width, g.Height),
 		Reach:             newMap(g.Width, g.Height),
+		Model:             ModelA,
+		Threshold:         e.a.threshold,
 	}
 	e.index++
+	net := &e.a
+	var a1, a2 *pixel.Frame
+	if e.b != nil && f != nil && o.Displayed {
+		e.frame = f.pixelFrame()
+		defer func() {
+			e.frame = pixel.Frame{}
+		}()
+		// The frame of a reference picture is kept whether or not the
+		// picture is damaged: the pictures predicted from it need it. The
+		// frames of its anchors stay those before it.
+		e.tracker.SetFrame(&e.frame)
+		a1, a2 = e.tracker.Frames()
+		if pixel.Ready(&e.frame, a1, a2, g.Width, g.Height) {
+			net = e.b
+			r.Model, r.Threshold = ModelB, e.b.threshold
+		}
+	}
 	n := g.Width * g.Height
 	e.mask = grow(e.mask, n)
 	damaged := false
@@ -213,11 +348,23 @@ func (e *Estimator) Estimate(p *Picture) (r Result, err error) {
 	if err = feature.Compute(&g, &o, feature.Picture{CodingType: t, Activity: activity, ActivityKnown: known}, e.x, e.s[:]); err != nil {
 		return
 	}
-	if err = e.model.Forward(g.Height, g.Width, e.x[:e.channels*n], e.s[:e.scalars], e.mask, r.Visible.Values); err != nil {
+	x, s := e.x, e.s[:]
+	if net == e.b {
+		e.px = grow(e.px, pixel.Channels*n)
+		e.xb = grow(e.xb, feature.LayoutB.Channels*n)
+		if err = e.pixel.Compute(&e.frame, a1, a2, g.Width, g.Height, e.px, e.ps[:]); err != nil {
+			return
+		}
+		if err = feature.LayoutB.Assemble(e.xb, e.sb, e.x, e.s[:], e.px, e.ps[:], n, true); err != nil {
+			return
+		}
+		x, s = e.xb, e.sb
+	}
+	if err = net.model.Forward(g.Height, g.Width, x[:net.channels*n], s[:net.scalars], e.mask, r.Visible.Values); err != nil {
 		return
 	}
 	if e.inspect != nil {
-		e.inspect(&inspect.Input{Width: g.Width, Height: g.Height, X: e.x, S: e.s[:], Mask: e.mask, P: r.Visible.Values})
+		e.inspect(&inspect.Input{Width: g.Width, Height: g.Height, ModelB: net == e.b, X: x, S: s, Mask: e.mask, P: r.Visible.Values})
 	}
 	if e.recurrent && (t == m2vsyntax.PictureI || t == m2vsyntax.PictureP) {
 		// The values are rounded as the archive of the training data stores
@@ -251,16 +398,34 @@ func (e *Estimator) Skip(pts int64, dts int64, anchor Anchor) {
 	e.index++
 }
 
-// Reset forgets the reference pictures and starts Result.Index from 0. Call
-// it once at a discontinuity of the stream, before the first picture after
-// it: after a splice, or after a part of the stream that the caller does not
-// pass to Estimate or Skip because it cannot assess it. Until the next I
-// picture, the pictures that follow are estimated as predicted from
-// reference pictures of unknown content. A decoder keeps decoding after a
-// discontinuity, so the pictures that follow are displayed, leading B
-// pictures included; a new stream therefore takes a new Estimator (New),
-// for which the leading B pictures of an open group of pictures at the
-// start are not displayed.
+// SkipFrame is Skip for a picture whose decoded frame f the caller has, nil
+// if there is none. If the picture is or may be a reference picture and the
+// Estimator has model B, it keeps a copy of f as the frame of that
+// reference picture, so that model B can run for the pictures predicted
+// from it. The size of the picture is not known, so f is not checked
+// against it; a frame that does not fit the pictures that follow keeps
+// model B from running for them. It never retains f.
+func (e *Estimator) SkipFrame(pts int64, dts int64, anchor Anchor, f *Frame) {
+	if e.b == nil || f == nil {
+		e.Skip(pts, dts, anchor)
+		return
+	}
+	e.frame = f.pixelFrame()
+	e.tracker.SkipFrame(pts, dts, state.Anchor(anchor), &e.frame)
+	e.frame = pixel.Frame{}
+	e.index++
+}
+
+// Reset forgets the reference pictures, their frames included, and starts
+// Result.Index from 0. Call it once at a discontinuity of the stream, before
+// the first picture after it: after a splice, or after a part of the stream
+// that the caller does not pass to Estimate or Skip because it cannot assess
+// it. Until the next I picture, the pictures that follow are estimated as
+// predicted from reference pictures of unknown content. A decoder keeps
+// decoding after a discontinuity, so the pictures that follow are displayed,
+// leading B pictures included; a new stream therefore takes a new Estimator
+// (New), for which the leading B pictures of an open group of pictures at
+// the start are not displayed.
 func (e *Estimator) Reset() {
 	e.tracker.Reset()
 	e.auto.Reset()

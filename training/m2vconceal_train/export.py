@@ -1,4 +1,4 @@
-"""Weights files of model A ("M2VCNN", version 1), read by the Go package internal/nn.
+"""Weights files of models A and B ("M2VCNN", version 1), read by the Go package internal/nn.
 
 Layout (little endian)::
 
@@ -8,7 +8,8 @@ Layout (little endian)::
     ...         the tensors in header order, float32, row-major, contiguous
     uint32      CRC-32 (IEEE, zlib.crc32) of everything before it
 
-Header keys: model ("A"), feature_schema, channels, scalars, width, dilations,
+Header keys: model ("A" or "B", the kind of model.py), feature_schema (1 for
+A, 2 for B by default), channels, scalars, width, dilations,
 threshold (operating point on p), label_threshold, tensors ([{name, shape}] in
 file order, fixed by the architecture, see model.py) and meta. meta is free
 form but must hold the keys of REQUIRED_META; training_meta() fills them.
@@ -50,16 +51,19 @@ import numpy as np
 import torch
 
 from . import common, registry
-from .model import FILM_HIDDEN, ModelA
+from .model import FILM_HIDDEN, KIND_A, KIND_B, KINDS, Model, ModelA, ModelB, make
 
 # MAGIC opens every weights file.
 MAGIC = b"M2VCNN\x00\x00"
 # VERSION is the format version written and read here.
 VERSION = 1
-# MODEL_NAME is the header value of "model".
-MODEL_NAME = "A"
-# FEATURE_SCHEMA is the feature schema version the models are trained on.
-FEATURE_SCHEMA = 1
+# MODEL_NAME is the header value of "model" for model A; MODEL_NAMES are all
+# values the Go loader accepts (the kinds of model.py).
+MODEL_NAME = KIND_A.name
+MODEL_NAMES = tuple(KINDS)
+# FEATURE_SCHEMA is the feature schema version model A is trained on; that of
+# a kind is KINDS[kind].feature_schema (2 for model B).
+FEATURE_SCHEMA = KIND_A.feature_schema
 # LABEL_THRESHOLD is the threshold on d_mean that defines the labels (t = 8).
 LABEL_THRESHOLD = 8.0
 # REQUIRED_META are the keys every header's meta must hold: a description of
@@ -198,8 +202,8 @@ def check_header(header: Any) -> list[tuple[str, list[int]]]:
     unknown = sorted(set(header) - set(HEADER_KEYS))
     if unknown:
         raise FormatError(f"unknown header keys {unknown}")
-    if header["model"] != MODEL_NAME:
-        raise FormatError(f"model {header['model']!r}, want {MODEL_NAME!r}")
+    if not isinstance(header["model"], str) or header["model"] not in MODEL_NAMES:
+        raise FormatError(f"model {header['model']!r}, want one of {MODEL_NAMES}")
     fs = header["feature_schema"]
     if not _is_int(fs) or not 1 <= fs <= MAX_FEATURE_SCHEMA:
         raise FormatError(f"feature schema {fs!r}")
@@ -388,17 +392,19 @@ def check_public(meta: Any, names: Iterable[str] | None = None) -> None:
 
 
 def encode(
-    model: ModelA,
+    model: Model,
     threshold: float,
     meta: dict[str, Any],
-    feature_schema: int = FEATURE_SCHEMA,
+    feature_schema: int | None = None,
     label_threshold: float = LABEL_THRESHOLD,
     private: Iterable[str] | None = None,
 ) -> bytes:
     """encode returns the weights file of model with the given header values.
 
-    The meta must hold REQUIRED_META and pass check_public with the names
-    private (default: those of the registry in use, if any).
+    The header names the kind of the model ("model"); feature_schema
+    defaults to that of the kind. The meta must hold REQUIRED_META and pass
+    check_public with the names private (default: those of the registry in
+    use, if any).
     """
     missing = [k for k in REQUIRED_META if k not in meta]
     if missing:
@@ -409,8 +415,10 @@ def encode(
     state = model.state_dict()
     if list(state) != [name for name, _ in tensors]:
         raise ValueError(f"parameters {list(state)} differ from the format")
+    if feature_schema is None:
+        feature_schema = KINDS[model.kind].feature_schema
     header = {
-        "model": MODEL_NAME,
+        "model": model.kind,
         "feature_schema": feature_schema,
         **hp,
         "threshold": float(threshold),
@@ -436,7 +444,7 @@ def encode(
     return body + struct.pack("<I", zlib.crc32(body))
 
 
-def write(path: Path | str, model: ModelA, threshold: float, meta: dict[str, Any], **kwargs: Any) -> int:
+def write(path: Path | str, model: Model, threshold: float, meta: dict[str, Any], **kwargs: Any) -> int:
     """write writes the weights file of model to path and returns its size."""
     data = encode(model, threshold, meta, **kwargs)
     Path(path).write_bytes(data)
@@ -488,15 +496,15 @@ def read(path: Path | str) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
     return decode(data)
 
 
-def from_bytes(data: bytes, device: str | torch.device = "cpu") -> tuple[ModelA, dict[str, Any]]:
-    """from_bytes returns the model and the header of a weights file."""
+def from_bytes(data: bytes, device: str | torch.device = "cpu") -> tuple[Model, dict[str, Any]]:
+    """from_bytes returns the model (ModelA or ModelB, by the header's "model") and the header of a weights file."""
     header, tensors = decode(data)
-    model = ModelA(header["channels"], header["scalars"], header["width"], header["dilations"])
+    model = make(header["model"], header["channels"], header["scalars"], header["width"], header["dilations"])
     model.load_state_dict({k: torch.from_numpy(v.copy()) for k, v in tensors.items()})
     return model.to(device).eval(), header
 
 
-def load(path: Path | str, device: str | torch.device = "cpu") -> tuple[ModelA, dict[str, Any]]:
+def load(path: Path | str, device: str | torch.device = "cpu") -> tuple[Model, dict[str, Any]]:
     """load returns the model and the header of the weights file at path."""
     return from_bytes(Path(path).read_bytes(), device)
 
@@ -729,8 +737,46 @@ def selftest() -> None:
     else:
         raise AssertionError("too many values accepted")
     check_header_cases()
+    selftest_kind_b()
     selftest_public()
     print("export selftest: passed")
+
+
+def selftest_kind_b() -> None:
+    """selftest_kind_b checks the round trip of model B and that the kind and schema survive publish."""
+    import tempfile
+
+    torch.manual_seed(4)
+    channels, scalars = KIND_B.sizes(False)
+    model = ModelB(channels, scalars, width=6, dilations=(1, 2))
+    meta = {k: f"test {k}" for k in REQUIRED_META} | {"fold": FOLD_ALL}
+    data = encode(model, 0.625, meta)
+    header, tensors = decode(data)
+    assert header["model"] == KIND_B.name and header["feature_schema"] == KIND_B.feature_schema == 2, header
+    assert (header["channels"], header["scalars"]) == (34, 20)
+    loaded, _ = from_bytes(data)
+    assert isinstance(loaded, ModelB) and loaded.kind == "B"
+    assert encode(loaded, 0.625, meta) == data
+    x, s = torch.randn(1, channels, 5, 6), torch.rand(1, scalars)
+    with torch.no_grad():
+        assert torch.equal(model(x, s)[0], loaded(x, s)[0])
+    # An explicit schema is written as given; the kind of A stays A.
+    assert decode(encode(model, 0.5, meta, feature_schema=7))[0]["feature_schema"] == 7
+    a = ModelA(4, 3, 5, (1,))
+    assert decode(encode(a, 0.5, meta))[0]["model"] == "A"
+    # The guard stays on for model B.
+    try:
+        encode(model, 0.5, meta | {"data": "recorded 202001011200"})
+    except PrivateMetaError:
+        pass
+    else:
+        raise AssertionError("private meta of model B accepted")
+    with tempfile.TemporaryDirectory() as t:
+        src, dst = Path(t) / "b.m2vcnn", Path(t) / "b-public.m2vcnn"
+        src.write_bytes(data)
+        new = publish(src, dst, git_commit="4" * 40)
+        assert new["model"] == "B" and new["feature_schema"] == 2 and new["meta"]["git_commit"] == "4" * 40
+        assert isinstance(load(dst)[0], ModelB)
 
 
 def header_file(header: bytes, values: int) -> bytes:
@@ -758,7 +804,7 @@ def check_header_cases(path: Path = common.REPO / "testdata" / "nn" / "headers.j
 
 def main(argv: list[str] | None = None) -> int:
     """main is the command-line entry point."""
-    parser = argparse.ArgumentParser(description="Weights files of model A.")
+    parser = argparse.ArgumentParser(description="Weights files of models A and B.")
     parser.add_argument("--selftest", action="store_true", help="run the round-trip checks and exit")
     parser.add_argument("--show", type=Path, default=None, help="print the header of a weights file")
     sub = parser.add_subparsers(dest="command")

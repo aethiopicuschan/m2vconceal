@@ -67,13 +67,66 @@ func TestAnchor(t *testing.T) {
 	assert.Equal(t, uint8(state.AnchorNo), uint8(m2vconceal.AnchorNo))
 }
 
+func TestRecurrent(t *testing.T) {
+	t.Parallel()
+
+	none := m2vconceal.WithEmbedded(fstest.MapFS{})
+	a := func(m model) (o m2vconceal.Option) {
+		o = m2vconceal.WithWeights(bytes.NewReader(m.file()))
+		return
+	}
+	b := func(m model) (o m2vconceal.Option) {
+		o = m2vconceal.WithFrameWeights(bytes.NewReader(m.file()))
+		return
+	}
+	testcases := []struct {
+		name    string
+		options []m2vconceal.Option
+		want    bool
+	}{
+		{name: "plain model A", options: []m2vconceal.Option{none, a(plain)}},
+		{name: "recurrent model A", options: []m2vconceal.Option{none, a(recurrent)}, want: true},
+		{name: "plain models A and B", options: []m2vconceal.Option{none, a(plain), b(plainB)}},
+		{name: "recurrent model B with plain model A", options: []m2vconceal.Option{none, a(plain), b(recurrentB)}, want: true},
+		{name: "embedded recurrent model B with plain model A", options: []m2vconceal.Option{m2vconceal.WithEmbedded(fstest.MapFS{weights.PathB: {Data: recurrentB.file()}}), a(plain)}, want: true},
+		{name: "recurrent model A with plain model B", options: []m2vconceal.Option{none, a(recurrent), b(plainB)}, want: true},
+	}
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e, err := m2vconceal.New(tc.options...)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, e.Recurrent())
+		})
+	}
+}
+
 func TestNew(t *testing.T) {
 	t.Parallel()
 
 	fixture, err := os.ReadFile("testdata/nn/c8-9x7.m2vcnn")
 	require.NoError(t, err)
+	fixtureB, err := os.ReadFile("testdata/nn/b24-9x7.m2vcnn")
+	require.NoError(t, err)
 	_, statErr := fs.Stat(weights.Files, weights.Path)
 	embedded := !errors.Is(statErr, fs.ErrNotExist)
+	_, statErr = fs.Stat(weights.Files, weights.PathB)
+	embeddedB := !errors.Is(statErr, fs.ErrNotExist)
+	a := func(m model) (o m2vconceal.Option) {
+		o = m2vconceal.WithWeights(bytes.NewReader(m.file()))
+		return
+	}
+	b := func(m model) (o m2vconceal.Option) {
+		o = m2vconceal.WithFrameWeights(bytes.NewReader(m.file()))
+		return
+	}
+	schemaB1, channelsB33, mixedB, labelB := plainB, plainB, recurrentB, plainB
+	schemaB1.schema = 1
+	channelsB33.channels = 33
+	mixedB.scalars = 20
+	labelB.labelThreshold = 4
+	none := m2vconceal.WithEmbedded(fstest.MapFS{})
 	bad := func(m model) (r io.Reader) {
 		r = bytes.NewReader(m.file())
 		return
@@ -92,11 +145,13 @@ func TestNew(t *testing.T) {
 		noModel   bool
 		invalid   bool
 		threshold float32
+		// frames reports that the Estimator has model B.
+		frames bool
 	}{
-		{name: "plain", options: []m2vconceal.Option{m2vconceal.WithWeights(bytes.NewReader(plain.file()))}, threshold: 0.25},
-		{name: "recurrent", options: []m2vconceal.Option{m2vconceal.WithWeights(bytes.NewReader(recurrent.file()))}, threshold: 0.5},
-		{name: "fixture with parallelism", options: []m2vconceal.Option{m2vconceal.WithWeights(bytes.NewReader(fixture)), m2vconceal.WithParallelism(4)}, threshold: 0.5},
-		{name: "nil option and parallelism below 1", options: []m2vconceal.Option{nil, m2vconceal.WithParallelism(-3), m2vconceal.WithWeights(bytes.NewReader(fixture))}, threshold: 0.5},
+		{name: "plain", options: []m2vconceal.Option{m2vconceal.WithWeights(bytes.NewReader(plain.file()))}, threshold: 0.25, frames: embeddedB},
+		{name: "recurrent", options: []m2vconceal.Option{m2vconceal.WithWeights(bytes.NewReader(recurrent.file()))}, threshold: 0.5, frames: embeddedB},
+		{name: "fixture with parallelism", options: []m2vconceal.Option{m2vconceal.WithWeights(bytes.NewReader(fixture)), m2vconceal.WithParallelism(4)}, threshold: 0.5, frames: embeddedB},
+		{name: "nil option and parallelism below 1", options: []m2vconceal.Option{nil, m2vconceal.WithParallelism(-3), m2vconceal.WithWeights(bytes.NewReader(fixture))}, threshold: 0.5, frames: embeddedB},
 		{name: "embedded file system without a model", options: []m2vconceal.Option{m2vconceal.WithEmbedded(fstest.MapFS{})}, noModel: true},
 		{name: "embedded file system with a model", options: []m2vconceal.Option{m2vconceal.WithEmbedded(fstest.MapFS{weights.Path: {Data: plain.file()}})}, threshold: 0.25},
 		{name: "nil weights keep the embedded ones", options: []m2vconceal.Option{m2vconceal.WithWeights(nil), m2vconceal.WithEmbedded(fstest.MapFS{})}, noModel: true},
@@ -110,7 +165,28 @@ func TestNew(t *testing.T) {
 		{name: "21 channels with 17 scalars", options: []m2vconceal.Option{m2vconceal.WithWeights(bad(mixed2))}, invalid: true},
 		{name: "another label threshold", options: []m2vconceal.Option{m2vconceal.WithWeights(bad(label4))}, invalid: true},
 		{name: "label threshold just above 8", options: []m2vconceal.Option{m2vconceal.WithWeights(bad(label8))}, invalid: true},
-		{name: "default", noModel: !embedded},
+		{name: "default", noModel: !embedded, frames: embeddedB},
+		{name: "model B", options: []m2vconceal.Option{none, a(plain), b(plainB)}, threshold: 0.25, frames: true},
+		{name: "recurrent model B", options: []m2vconceal.Option{none, a(plain), b(recurrentB)}, threshold: 0.25, frames: true},
+		{name: "fixture of model B with parallelism", options: []m2vconceal.Option{none, a(recurrent), m2vconceal.WithFrameWeights(bytes.NewReader(fixtureB)), m2vconceal.WithParallelism(3)}, threshold: 0.5, frames: true},
+		{name: "embedded model B", options: []m2vconceal.Option{m2vconceal.WithEmbedded(fstest.MapFS{weights.Path: {Data: plain.file()}, weights.PathB: {Data: fixtureB}})}, threshold: 0.25, frames: true},
+		{name: "embedded model B with given model A", options: []m2vconceal.Option{m2vconceal.WithEmbedded(fstest.MapFS{weights.PathB: {Data: fixtureB}}), a(recurrent)}, threshold: 0.5, frames: true},
+		{name: "given model B with embedded model A", options: []m2vconceal.Option{m2vconceal.WithEmbedded(fstest.MapFS{weights.Path: {Data: plain.file()}}), b(plainB)}, threshold: 0.25, frames: true},
+		{name: "model B without model A", options: []m2vconceal.Option{none, b(plainB)}, noModel: true},
+		{name: "embedded model B without model A", options: []m2vconceal.Option{m2vconceal.WithEmbedded(fstest.MapFS{weights.PathB: {Data: fixtureB}})}, noModel: true},
+		{name: "nil frame weights keep the embedded ones", options: []m2vconceal.Option{m2vconceal.WithEmbedded(fstest.MapFS{weights.Path: {Data: plain.file()}, weights.PathB: {Data: fixtureB}}), m2vconceal.WithFrameWeights(nil)}, threshold: 0.25, frames: true},
+		{name: "corrupt embedded model B", options: []m2vconceal.Option{m2vconceal.WithEmbedded(fstest.MapFS{weights.Path: {Data: plain.file()}, weights.PathB: {Data: fixtureB[:100]}})}, invalid: true},
+		{name: "given model B overrides a corrupt embedded one", options: []m2vconceal.Option{m2vconceal.WithEmbedded(fstest.MapFS{weights.Path: {Data: plain.file()}, weights.PathB: {Data: fixtureB[:100]}}), b(plainB)}, threshold: 0.25, frames: true},
+		{name: "embedded model A as model B", options: []m2vconceal.Option{m2vconceal.WithEmbedded(fstest.MapFS{weights.Path: {Data: plain.file()}, weights.PathB: {Data: plain.file()}})}, invalid: true},
+		{name: "model B as model A", options: []m2vconceal.Option{none, a(plainB)}, invalid: true},
+		{name: "model A as model B", options: []m2vconceal.Option{none, a(plain), b(recurrent)}, invalid: true},
+		{name: "model B of feature schema 1", options: []m2vconceal.Option{none, a(plain), b(schemaB1)}, invalid: true},
+		{name: "model B with 33 channels", options: []m2vconceal.Option{none, a(plain), b(channelsB33)}, invalid: true},
+		{name: "model B with 35 channels and 20 scalars", options: []m2vconceal.Option{none, a(plain), b(mixedB)}, invalid: true},
+		{name: "model B of another label threshold", options: []m2vconceal.Option{none, a(plain), b(labelB)}, invalid: true},
+		{name: "garbage frame weights", options: []m2vconceal.Option{none, a(plain), m2vconceal.WithFrameWeights(bytes.NewReader([]byte("garbage")))}, invalid: true},
+		{name: "read error of frame weights", options: []m2vconceal.Option{none, a(plain), m2vconceal.WithFrameWeights(iotest.ErrReader(errors.New("broken disk")))}, invalid: true},
+		{name: "invalid model A with model B", options: []m2vconceal.Option{none, a(label4), b(plainB)}, invalid: true},
 	}
 	for _, tc := range testcases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -127,6 +203,7 @@ func TestNew(t *testing.T) {
 			if tc.threshold > 0 {
 				assert.Equal(t, tc.threshold, e.Threshold())
 			}
+			assert.Equal(t, tc.frames, e.TakesFrames())
 		})
 	}
 }

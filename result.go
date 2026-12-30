@@ -25,9 +25,18 @@ type Result struct {
 	// visibly broken after concealment: that the mean absolute difference
 	// of its luminance from the undamaged stream exceeds 8, the label
 	// threshold that New requires of a model. It is 0 outside Reach.
-	// Visible.Mask with Estimator.Threshold gives the macroblocks the model
-	// calls broken.
+	// Visible.Mask with Threshold gives the macroblocks the model calls
+	// broken.
 	Visible Map
+	// Model is the model that produced Visible: ModelA for every result of
+	// Estimate, and for a result of EstimateFrame for which model B cannot
+	// run; ModelB otherwise. A picture without damage, for which no network
+	// runs, still names the model that would have run.
+	Model Model
+	// Threshold is the operating point of Model on Visible, chosen in its
+	// training. The models differ in it, so take it from here rather than
+	// from Estimator.Threshold, which is that of model A.
+	Threshold float32
 	// Lost is 1 where no intact slice that parses covers the macroblock.
 	Lost Map
 	// Reach is 1 where the pixels of the macroblock can differ from those

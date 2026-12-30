@@ -97,9 +97,10 @@ func (x *extractor) list(pic *es.Picture, r *record) {
 }
 
 // PrepareValues sets Options.Ambiguous from the stream rs if Options.Values
-// is set, and seeks rs back to where it was, for Run to read it.
+// or Options.Frames is set, and seeks rs back to where it was, for Run to
+// read it.
 func (o *Options) PrepareValues(rs io.ReadSeeker) (err error) {
-	if o.Values == nil {
+	if o.Values == nil && o.Frames == nil {
 		return
 	}
 	start, err := rs.Seek(0, io.SeekCurrent)

@@ -31,6 +31,8 @@ type manifest struct {
 type fixture struct {
 	// Name names the case.
 	Name string `json:"name"`
+	// Model is the model kind of the weights, ModelA or ModelB.
+	Model string `json:"model"`
 	// Weights and Data are the file names of the weights and the arrays.
 	Weights string `json:"weights"`
 	// Data is the file name of the arrays.
@@ -91,6 +93,12 @@ func TestFixtures(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &m))
 	require.Equal(t, "m2vconceal nn fixtures 1", m.Format)
 	require.NotEmpty(t, m.Cases)
+	kinds := map[string]bool{}
+	for _, tc := range m.Cases {
+		kinds[tc.Model] = true
+	}
+	// Both kinds of model have fixtures.
+	require.Equal(t, map[string]bool{nn.ModelA: true, nn.ModelB: true}, kinds)
 	for _, tc := range m.Cases {
 		t.Run(tc.Name, func(t *testing.T) {
 			t.Parallel()
@@ -100,6 +108,7 @@ func TestFixtures(t *testing.T) {
 			defer f.Close()
 			w, err := nn.Read(f)
 			require.NoError(t, err)
+			require.Equal(t, tc.Model, w.Header.Model)
 			data, err := os.ReadFile(filepath.Join(fixtures, tc.Data))
 			require.NoError(t, err)
 			arrays := map[string][][]float32{}

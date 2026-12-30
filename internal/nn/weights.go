@@ -1,5 +1,8 @@
-// Package nn runs model A of m2vconceal, a small convolutional network over
-// the macroblock grid of a picture, and reads its weights file.
+// Package nn runs the models of m2vconceal, small convolutional networks
+// over the macroblock grid of a picture, and reads their weights files.
+// Model A takes the features of the bitstream and model B those and the
+// features of the decoded frames; both have the same architecture and differ
+// in their input only.
 //
 // The architecture is fixed; its hyperparameters come from the header of the
 // weights file. For input channels x [Cin,H,W] and scalars s [S]:
@@ -27,12 +30,13 @@
 //     row-major order;
 //   - uint32: the CRC-32 (IEEE) of everything before it.
 //
-// The JSON header has the keys model ("A"), feature_schema, channels (Cin),
-// scalars (S), width (C), dilations, threshold (the operating point on p),
-// label_threshold, tensors (a list of name and shape in file order) and meta
-// (a free-form object describing the training run). Each key appears exactly
-// once and with this case, there are no other keys, and no JSON object in the
-// header repeats a key; no key of the header is null. The tensor names and shapes are fixed by the
+// The JSON header has the keys model ("A" or "B": ModelA or ModelB),
+// feature_schema, channels (Cin), scalars (S), width (C), dilations,
+// threshold (the operating point on p), label_threshold, tensors (a list of
+// name and shape in file order) and meta (a free-form object describing the
+// training run). Each key appears exactly once and with this case, there are
+// no other keys, and no JSON object in the header repeats a key; no key of
+// the header is null. The tensor names and shapes are fixed by the
 // architecture:
 //
 //	film.0.weight [32,S]      film.0.bias [32]
@@ -62,8 +66,12 @@ const (
 	Magic = "M2VCNN\x00\x00"
 	// Version is the version of the weights file format that Parse reads.
 	Version = 1
-	// ModelName is the value of the header key "model" for model A.
-	ModelName = "A"
+	// ModelA is the value of the header key "model" for model A, which
+	// takes the features of the bitstream.
+	ModelA = "A"
+	// ModelB is the value of the header key "model" for model B, which
+	// takes the features of the bitstream and of the decoded frames.
+	ModelB = "B"
 	// FilmHidden is the number of hidden units of the FiLM network.
 	FilmHidden = 32
 	// MaxSize is the size limit of a weights file in bytes.
@@ -103,7 +111,9 @@ type TensorInfo struct {
 
 // Header is the JSON header of a weights file.
 type Header struct {
-	// Model names the architecture; it must be ModelName.
+	// Model names the model: ModelA or ModelB. Both have the architecture
+	// of the package; which features a model takes is up to the caller,
+	// which checks it against FeatureSchema, Channels and Scalars.
 	Model string `json:"model"`
 	// FeatureSchema is the version of the input features the model was
 	// trained on.
@@ -297,8 +307,8 @@ func parseHeader(raw []byte, h *Header) (err error) {
 		return
 	}
 	switch {
-	case h.Model != ModelName:
-		err = invalid("model %q, want %q", h.Model, ModelName)
+	case h.Model != ModelA && h.Model != ModelB:
+		err = invalid("model %q, want %q or %q", h.Model, ModelA, ModelB)
 	case h.FeatureSchema < 1 || h.FeatureSchema > MaxFeatureSchema:
 		err = invalid("feature schema %d", h.FeatureSchema)
 	case h.Channels < 1 || h.Channels > MaxChannels:

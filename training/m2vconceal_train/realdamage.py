@@ -8,7 +8,12 @@ have no clean partner, so they are never labelled. For each of them this tool
 2. runs m2vcdata on the trim (bits.npz, for reach and the selection);
 3. runs m2vcrun with the given weights (pred.npz), when DATA/bin/m2vcrun
    exists and weights are given; otherwise the step is skipped with a
-   message and only the reach overlays are drawn;
+   message and only the reach overlays are drawn. With ``--frame-weights``
+   (model B, which needs ``--weights``, the model A of the same fold) it
+   also runs m2vcrun with the decoded frames of the trim (frames.pipe_frames,
+   ``-frames - -frame-weights``) into pred_b.npz; the overlays are then A
+   (pred.npz) and B (pred_b.npz, each picture at the threshold of the model
+   that produced it: model B's where it ran, model A's elsewhere);
 4. selects pictures: a seeded draw of candidate pictures with a non-empty
    S = lost | reach (the draw depends only on the seed and the bits), plus
    the 3 largest damage events. Candidates are displayed, not end-of-stream,
@@ -35,6 +40,7 @@ Usage (from the training directory)::
 
     python -m m2vconceal_train.realdamage
     python -m m2vconceal_train.realdamage --weights ../internal/weights/data/model-a.m2vcnn
+    python -m m2vconceal_train.realdamage --weights A.m2vcnn --frame-weights B.m2vcnn
 """
 
 from __future__ import annotations
@@ -52,7 +58,7 @@ from typing import Any
 
 import numpy as np
 
-from . import common, metrics, registry, viz
+from . import common, frames, metrics, registry, viz
 from .evaluate import NpzReader
 
 log = logging.getLogger("m2vconceal_train.realdamage")
@@ -76,23 +82,36 @@ def _fresh(out: Path, inputs: list[Path]) -> bool:
     return all(not p.exists() or p.stat().st_mtime <= t for p in inputs)
 
 
-def run_step(cmd: list[str], out: Path, logfile: Path) -> float:
+def run_step(cmd: list[str], out: Path, logfile: Path, frames_from: Path | None = None) -> float:
     """run_step runs cmd (which writes out's .partial file), renames it to out and returns the wall time.
 
     The command's output goes to logfile; a failure raises with the log path.
+    With frames_from, the decoded frames of that TS go to the command's
+    stdin (frames.pipe_frames).
     """
     partial = out.with_name(out.name + ".partial")
     cmd = [str(partial) if c == "{out}" else c for c in cmd]
     logfile.parent.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
     with logfile.open("a") as f:
-        f.write(f"\n$ {' '.join(cmd)}\n")
+        shown = " ".join(cmd) if frames_from is None else f"{frames.__name__} {frames_from} | {' '.join(cmd)}"
+        f.write(f"\n$ {shown}\n")
         f.flush()
-        r = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, check=False)
+        try:
+            if frames_from is None:
+                returncode = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, check=False).returncode
+            else:
+                returncode = frames.pipe_frames(frames_from, cmd, stdout=f, stderr=subprocess.STDOUT).returncode
+        except frames.FramesError as e:
+            partial.unlink(missing_ok=True)
+            raise RuntimeError(f"{e}; see {logfile}") from e
+        except BaseException:
+            partial.unlink(missing_ok=True)
+            raise
     dt = time.monotonic() - t0
-    if r.returncode != 0:
+    if returncode != 0:
         partial.unlink(missing_ok=True)
-        raise RuntimeError(f"{cmd[0]} failed with status {r.returncode}; see {logfile}")
+        raise RuntimeError(f"{cmd[0]} failed with status {returncode}; see {logfile}")
     os.replace(partial, out)
     return dt
 
@@ -240,7 +259,7 @@ def process(rec: registry.Recording, opts: argparse.Namespace, data: Path) -> di
     bindir = common.bin_dir(data)
     tsfixer, m2vcdata, m2vcrun = bindir / "tsfixer", bindir / "m2vcdata", bindir / "m2vcrun"
     logs = common.logs_dir(data)
-    trim, bits, pred = wd / "trim.ts", wd / "bits.npz", wd / "pred.npz"
+    trim, bits, pred, pred_b = wd / "trim.ts", wd / "bits.npz", wd / "pred.npz", wd / "pred_b.npz"
     info: dict[str, Any] = {"rec_id": rec.rec_id, "source": str(src), "steps": {}}
     prov = tsfixer_ok(tsfixer)
     if prov is None:
@@ -260,7 +279,10 @@ def process(rec: registry.Recording, opts: argparse.Namespace, data: Path) -> di
         log.info("%s: m2vcdata -> %s", rec.rec_id, bits)
         dt = run_step([str(m2vcdata), "-i", str(trim), "-o", "{out}"], bits, logs / f"realdamage-{rec.rec_id}-bits.log")
         info["steps"]["bits"] = {"seconds": round(dt, 1)}
-    scores = None
+    scores: viz.ScoresSources = None
+    frame_weights = opts.frame_weights
+    if frame_weights is not None and opts.weights is None:
+        raise SystemExit("--frame-weights (model B) needs --weights, the model A of the same fold")
     if opts.skip_model:
         log.info("%s: model step skipped (--skip-model)", rec.rec_id)
     elif opts.weights is None:
@@ -278,6 +300,20 @@ def process(rec: registry.Recording, opts: argparse.Namespace, data: Path) -> di
             )
             info["steps"]["m2vcrun"] = {"seconds": round(dt, 1), "weights": str(weights)}
         scores = (pred, "visible")
+        if frame_weights is not None:
+            fw = frame_weights.expanduser()
+            if opts.force or not _fresh(pred_b, [trim, m2vcrun, weights, fw]):
+                log.info("%s: m2vcrun -frames -> %s", rec.rec_id, pred_b)
+                dt = run_step(
+                    [str(m2vcrun), "-weights", str(weights), "-frame-weights", str(fw), "-frames", "-", "-i",
+                     str(trim), "-o", "{out}"],
+                    pred_b,
+                    logs / f"realdamage-{rec.rec_id}-m2vcrun-b.log",
+                    trim,
+                )
+                info["steps"]["m2vcrun_b"] = {"seconds": round(dt, 1), "weights": str(weights),
+                                              "frame_weights": str(fw)}
+            scores = {"A": (pred, "visible"), "B": (pred_b, "visible")}
     if scores is None and pred.exists() and not opts.skip_model:
         log.warning("%s: %s exists from an earlier run but is not used now", rec.rec_id, pred)
     out_root = (opts.out_dir.expanduser() if opts.out_dir else data / "eval" / "realdamage")
@@ -286,8 +322,7 @@ def process(rec: registry.Recording, opts: argparse.Namespace, data: Path) -> di
     pictures = load_or_select(sel_path, bits, rec.rec_id, opts)
     info["selection"] = str(sel_path)
     if not opts.no_render:
-        overlays = [viz.Overlay("model", opts.model_threshold)] if scores else []
-        overlays += [viz.Overlay("reach", None), viz.Overlay("lost", None)]
+        overlays = render_overlays(scores, opts.model_threshold)
         job = viz.FrameJob(
             rec.rec_id, None, trim, None, bits, None, scores, [p["pts"] for p in pictures],
             {p["pts"]: p["note"] for p in pictures}, rows={p["pts"]: p["picture"] for p in pictures},
@@ -305,6 +340,19 @@ def process(rec: registry.Recording, opts: argparse.Namespace, data: Path) -> di
     info["steps"] = {**old.get("steps", {}), **info["steps"]}
     (wd / "run.json").write_text(json.dumps(info, indent=1) + "\n")
     return info
+
+
+def render_overlays(scores: Any, model_threshold: float | None) -> list[viz.Overlay]:
+    """render_overlays returns the overlays of the renders (viz draws at most len(viz.OVERLAY_COLOURS)).
+
+    With models A and B (scores a dict): A, B and reach; model B's overlay
+    takes per picture the threshold of the model that produced it (npz meta).
+    With model A only: the model, reach and lost; without scores: reach and lost.
+    """
+    if isinstance(scores, dict):
+        return [viz.Overlay("A", model_threshold), viz.Overlay("B", None), viz.Overlay("reach", None)]
+    model = [viz.Overlay("model", model_threshold)] if scores else []
+    return model + [viz.Overlay("reach", None), viz.Overlay("lost", None)]
 
 
 def selftest() -> None:
@@ -368,6 +416,32 @@ def selftest() -> None:
             raise AssertionError("a stale selection was accepted")
         opts.reselect = True
         assert load_or_select(sel, path, "x", opts) != first
+        # run_step with frames: the decoded frames of the TS reach the command's stdin, the output is renamed into
+        # place; a failing command leaves no partial file.
+        from .features import build_tools
+
+        tools = build_tools(Path(d), ("m2vcsynth",))
+        ts = Path(d) / "s.ts"
+        subprocess.run([str(tools["m2vcsynth"]), "-o", str(ts), "-seed", "2"], check=True, capture_output=True)
+        res = Path(d) / "res.txt"
+        script = ("import sys; from m2vconceal_train import frames; "
+                  "open(sys.argv[1], 'w').write(str(len(list(frames.read_stream(sys.stdin.buffer)))))")
+        run_step([sys.executable, "-c", script, "{out}"], res, Path(d) / "log", ts)
+        assert int(res.read_text()) == len(list(frames.decoded_frames(ts))) > 0
+        fail = ("import sys; from m2vconceal_train import frames; open(sys.argv[1], 'w').write('x'); "
+                "sys.stdin.buffer.read(); sys.exit(3)")
+        try:
+            run_step([sys.executable, "-c", fail, "{out}"], Path(d) / "bad.txt", Path(d) / "log", ts)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("a failing command was accepted")
+        assert not (Path(d) / "bad.txt").exists() and not (Path(d) / "bad.txt.partial").exists()
+    # The overlays fit viz's colours in every configuration (A and B, A only, none).
+    for sc, want in (({"A": 1, "B": 2}, ["A", "B", "reach"]), ((Path("p"), "visible"), ["model", "reach", "lost"]),
+                     (None, ["reach", "lost"])):
+        ovs = render_overlays(sc, None)
+        assert [o.name for o in ovs] == want and len(ovs) <= len(viz.OVERLAY_COLOURS), ovs
     print("realdamage selftest: passed")
 
 
@@ -378,8 +452,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--data", type=Path, default=None, help="data directory (default: common.data_dir())")
     p.add_argument("--recs", nargs="+", default=None, help="rec_ids (default: every registry role 'real' recording)")
     p.add_argument("--weights", type=Path, default=None, help="model weights for m2vcrun (no model step without)")
+    p.add_argument("--frame-weights", type=Path, default=None,
+                   help="model B weights: also run m2vcrun with the decoded frames (needs --weights of the same fold)")
     p.add_argument("--skip-model", action="store_true", help="do not run m2vcrun")
-    p.add_argument("--model-threshold", type=float, default=None, help="model overlay threshold (default: npz meta)")
+    p.add_argument("--model-threshold", type=float, default=None,
+                   help="model (A) overlay threshold (default: npz meta; model B always takes the npz meta)")
     p.add_argument("--pictures", type=int, default=DEFAULT_PICTURES, help="seeded draw size per recording")
     p.add_argument("--events", type=int, default=DEFAULT_EVENTS, help="largest damage events per recording")
     p.add_argument("--seed", type=int, default=1, help="selection seed")

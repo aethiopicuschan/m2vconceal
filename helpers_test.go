@@ -8,6 +8,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"strconv"
+	"testing/fstest"
 
 	"github.com/aethiopicuschan/m2vsyntax"
 
@@ -16,6 +17,8 @@ import (
 
 // model describes a model of random weights for the tests.
 type model struct {
+	// kind is the header key "model", "A" if empty.
+	kind string
 	// schema is the feature schema of the header.
 	schema int
 	// channels, scalars and width are Cin, S and C.
@@ -29,10 +32,13 @@ type model struct {
 	seed uint64
 }
 
-// plain is a model without recurrence; recurrent one with it.
+// plain is a model A without recurrence; recurrent one with it. plainB and
+// recurrentB are the same for model B.
 var (
-	plain     = model{schema: 1, channels: 21, scalars: 16, width: 8, dilations: []int{1, 2}, threshold: 0.25, seed: 1}
-	recurrent = model{schema: 1, channels: 22, scalars: 17, width: 8, dilations: []int{1, 2}, threshold: 0.5, seed: 2}
+	plain      = model{schema: 1, channels: 21, scalars: 16, width: 8, dilations: []int{1, 2}, threshold: 0.25, seed: 1}
+	recurrent  = model{schema: 1, channels: 22, scalars: 17, width: 8, dilations: []int{1, 2}, threshold: 0.5, seed: 2}
+	plainB     = model{kind: "B", schema: 2, channels: 34, scalars: 20, width: 8, dilations: []int{1, 2}, threshold: 0.375, seed: 3}
+	recurrentB = model{kind: "B", schema: 2, channels: 35, scalars: 21, width: 6, dilations: []int{2, 1}, threshold: 0.625, seed: 4}
 )
 
 // file returns the weights file of the model, with random weights that are
@@ -65,8 +71,12 @@ func (m model) file() (data []byte) {
 	if labelThreshold == 0 {
 		labelThreshold = 8
 	}
+	kind := m.kind
+	if kind == "" {
+		kind = "A"
+	}
 	header, err := json.Marshal(map[string]any{
-		"model":           "A",
+		"model":           kind,
 		"feature_schema":  m.schema,
 		"channels":        m.channels,
 		"scalars":         m.scalars,
@@ -103,12 +113,18 @@ func (m model) file() (data []byte) {
 	return
 }
 
-// estimator returns an Estimator of the model.
+// estimator returns an Estimator of the model A without a model B.
 func (m model) estimator(options ...m2vconceal.Option) (e *m2vconceal.Estimator) {
-	e, err := m2vconceal.New(append([]m2vconceal.Option{m2vconceal.WithWeights(bytes.NewReader(m.file()))}, options...)...)
+	e, err := m2vconceal.New(append([]m2vconceal.Option{m2vconceal.WithWeights(bytes.NewReader(m.file())), m2vconceal.WithEmbedded(fstest.MapFS{})}, options...)...)
 	if err != nil {
 		panic(err)
 	}
+	return
+}
+
+// estimatorB returns an Estimator of the model A and the model B b.
+func (m model) estimatorB(b model, options ...m2vconceal.Option) (e *m2vconceal.Estimator) {
+	e = m.estimator(append([]m2vconceal.Option{m2vconceal.WithFrameWeights(bytes.NewReader(b.file()))}, options...)...)
 	return
 }
 

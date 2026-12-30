@@ -52,6 +52,35 @@ the baselines. Each extra score also gets paired differences (AP, ROC-AUC)
 against B2 and B3 per subset, target and share bin, with the percentile
 interval of the per-resample differences.
 
+Model B score files (m2vcrun with frames) carry a per-picture ``model``
+column (0: model A ran, 1: model B). Their ``<name>_count`` and operating
+point use the threshold of the model that ran (model_thresholds: the npz
+meta's per-model thresholds; ``@threshold`` overrides it for every
+picture). ``--model-score NAME`` (default: the first extra score with
+per-model thresholds) defines the subset of pictures where model B ran. Every
+extra score also gets precision and recall at its operating point inside S
+(``at_threshold``, with bootstrap CIs).
+
+``--diff NAME:BASE`` (repeatable) adds paired differences NAME - BASE
+between two extra scores (for example ``--diff B:A``: model B minus model
+A), with the same GOP block bootstrap draws, for every MB subset, picture
+target (also ``NAME_count - BASE_count``) and share bin.
+
+Subsets (result groups ``subset:<name>`` over all test recordings, fixed
+before the test):
+
+* ``chain``: pictures in wrong-reference chains (reference_chains): a
+  picture with a wrong reference (bits ``misref``: mostly a whole anchor was
+  lost; also a reference unknown to the tracker, as at the start of the
+  stream) and every picture predicted from it through displayed anchors, up
+  to the next I picture and the B pictures that still reference the chain;
+* ``no_lost``: pictures without lost MBs (only propagated damage);
+* ``<ref>_confident_error`` (with ``--confident-ref REF``): the MBs in S
+  where REF's score is confidently wrong, p <= lo on a positive or p >= hi
+  on a negative (``--confident lo:hi``, default 0.1:0.9); picture metrics
+  use the pictures with at least one such MB;
+* ``b_ran``: pictures where the model score's model B ran.
+
 Picture targets: besides "broken" (>= k positive MBs), a picture is a target
 when the share of positive MBs among all its MBs is >= 1%, >= 5% or >= 20%.
 Picture scores B1 = reach share, B2 = mean frac, B3 = b3_picture. The
@@ -73,6 +102,8 @@ Usage (from the training directory)::
     python -m m2vconceal_train.evaluate --fold <fold>
     python -m m2vconceal_train.evaluate --fold <fold> \\
         --scores 'A={data}/work/{rec}/r{k}/pred_<fold>.npz:visible@0.4'
+    python -m m2vconceal_train.evaluate --fold <fold> --scores 'A={data}/work/{rec}/r{k}/pred_<fold>.npz' \\
+        --scores 'B={data}/work/{rec}/r{k}/predb_<fold>.npz' --diff B:A --confident-ref A
 """
 
 from __future__ import annotations
@@ -84,7 +115,7 @@ import math
 import sys
 import time
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -124,8 +155,27 @@ DEFAULT_SCORE_KEY = "visible"
 # spec nor the npz meta gives one.
 DEFAULT_COUNT_THRESHOLD = 0.5
 # Columns of the per-picture records: block, pattern, has_reach, positives,
-# MBs, then the picture scores in Accumulator.picture_scores order.
-PIC_BLOCK, PIC_PATTERN, PIC_REACH, PIC_POS, PIC_MBS, PIC_SCORES = range(6)
+# MBs, class (CLASS_* bits), then the picture scores in
+# Accumulator.picture_scores order.
+PIC_BLOCK, PIC_PATTERN, PIC_REACH, PIC_POS, PIC_MBS, PIC_CLASS, PIC_SCORES = range(7)
+# Class bits of pictures and MBs, which define the subsets. A cell of the
+# accumulator holds the MBs of one (GOP block, pattern, class).
+# CLASS_CHAIN: the picture is in a wrong-reference chain (reference_chains).
+CLASS_CHAIN = 1
+# CLASS_NO_LOST: the picture has no lost MB.
+CLASS_NO_LOST = 2
+# CLASS_CONFIDENT: the MB is a confident error of the reference score (its
+# picture record: the picture has such an MB).
+CLASS_CONFIDENT = 4
+# CLASS_B_RAN: model B produced the model score's map of the picture.
+CLASS_B_RAN = 8
+# SUBSETS_BY_CLASS names the subset groups of the class bits.
+SUBSETS_BY_CLASS = {"chain": CLASS_CHAIN, "no_lost": CLASS_NO_LOST, "confident_error": CLASS_CONFIDENT,
+                    "b_ran": CLASS_B_RAN}
+# DEFAULT_CONFIDENT are the (lo, hi) score bounds of a confident error.
+DEFAULT_CONFIDENT = (0.1, 0.9)
+# MODEL_B is the value of a score file's model column where model B ran.
+MODEL_B = 1
 
 
 @dataclass(frozen=True)
@@ -543,19 +593,20 @@ class Accumulator:
     block_rec: list[str] = field(default_factory=list)
     # patterns maps pattern names to ids.
     patterns: dict[str, int] = field(default_factory=dict)
-    # cells maps (block, pattern) to a cell id.
-    cells: dict[tuple[int, int], int] = field(default_factory=dict)
-    # cell_block, cell_pattern give the block and pattern of every cell id.
+    # cells maps (block, pattern, class) to a cell id.
+    cells: dict[tuple[int, int, int], int] = field(default_factory=dict)
+    # cell_block, cell_pattern, cell_class give the block, pattern and class of every cell id.
     cell_block: list[int] = field(default_factory=list)
     cell_pattern: list[int] = field(default_factory=list)
-    # fine holds per score and (pattern, rec_id) the counts indexed by
+    cell_class: list[int] = field(default_factory=list)
+    # fine holds per score and (pattern, rec_id, class) the counts indexed by
     # (fine_bin * 2 + lost) * 2 + y.
-    fine: dict[str, dict[tuple[int, str], np.ndarray]] = field(default_factory=dict)
+    fine: dict[str, dict[tuple[int, str, int], np.ndarray]] = field(default_factory=dict)
     # coarse holds per score lists of int32 entry arrays (cell, (coarse_bin * 2 + lost) * 2 + y, count).
     coarse: dict[str, list[np.ndarray]] = field(default_factory=dict)
-    # strata_fine holds per score and (pattern, rec_id) the counts indexed by
+    # strata_fine holds per score and (pattern, rec_id, class) the counts indexed by
     # (fine_bin * 2 + y) * SHARE_BINS + share_bin.
-    strata_fine: dict[str, dict[tuple[int, str], np.ndarray]] = field(default_factory=dict)
+    strata_fine: dict[str, dict[tuple[int, str, int], np.ndarray]] = field(default_factory=dict)
     # strata_coarse holds per score lists of int32 entry arrays
     # (cell, (coarse_bin * 2 + y) * SHARE_BINS + share_bin, count).
     strata_coarse: dict[str, list[np.ndarray]] = field(default_factory=dict)
@@ -572,8 +623,24 @@ class Accumulator:
     counts: dict[str, int] = field(default_factory=dict)
     # negative counts score values below zero (clipped to 0).
     negative: dict[str, int] = field(default_factory=dict)
+    # op holds per extra score int64 entries (cell, (lost * 2 + y) * 2 + predicted, count) of the MBs in S,
+    # predicted at the score's operating threshold.
+    op: dict[str, list[np.ndarray]] = field(default_factory=dict)
+    # pairs are the (name, base) extra-score pairs of paired differences name - base.
+    pairs: list[tuple[str, str]] = field(default_factory=list)
+    # confident_ref is the score whose confident errors form CLASS_CONFIDENT (None: no such subset).
+    confident_ref: str | None = None
+    # confident are the (lo, hi) bounds of a confident error.
+    confident: tuple[float, float] = DEFAULT_CONFIDENT
+    # model_thresholds gives, per extra score whose operating threshold depends on the model that ran
+    # (score files with a model column), the threshold of every model value.
+    model_thresholds: dict[str, dict[int, float]] = field(default_factory=dict)
+    # model_score is the extra score whose model column defines CLASS_B_RAN (None: no such subset).
+    model_score: str | None = None
 
     def __post_init__(self) -> None:
+        for name in self.extra:
+            self.op.setdefault(name, [])
         for s in self.mb_scores:
             self.fine.setdefault(s, {})
             self.coarse.setdefault(s, [])
@@ -608,13 +675,14 @@ class Accumulator:
             self.patterns[name] = len(self.patterns)
         return self.patterns[name]
 
-    def cell_id(self, block: int, pattern: int) -> int:
-        """cell_id returns the id of a (block, pattern) cell."""
-        key = (block, pattern)
+    def cell_id(self, block: int, pattern: int, cls: int = 0) -> int:
+        """cell_id returns the id of a (block, pattern, class) cell."""
+        key = (block, pattern, cls)
         if key not in self.cells:
             self.cells[key] = len(self.cells)
             self.cell_block.append(block)
             self.cell_pattern.append(pattern)
+            self.cell_class.append(cls)
         return self.cells[key]
 
     def count(self, reason: str, n: int = 1) -> None:
@@ -635,7 +703,8 @@ def f16_bins(x: np.ndarray) -> tuple[np.ndarray, int]:
     return v.view(np.uint16).astype(np.int64), neg
 
 
-def _add_sparse(store: dict[tuple[int, str], np.ndarray], key: tuple[int, str], size: int, idx: np.ndarray) -> None:
+def _add_sparse(store: dict[tuple[int, str, int], np.ndarray], key: tuple[int, str, int], size: int,
+                idx: np.ndarray) -> None:
     """_add_sparse adds the occurrences of idx to the dense histogram store[key] of length size."""
     u, c = np.unique(idx, return_counts=True)
     h = store.get(key)
@@ -650,6 +719,38 @@ def _entries(cell: int, code: np.ndarray) -> np.ndarray:
     return np.stack([np.full(u.size, cell), u, c]).astype(np.int32)
 
 
+def reference_chains(coding_type: np.ndarray, misref: np.ndarray, displayed: np.ndarray | None = None) -> np.ndarray:
+    """reference_chains returns, per picture in decode order, whether it is in a wrong-reference chain.
+
+    A picture with a wrong reference (misref [N, 2]: forward, backward) starts
+    a chain. The tracker sets misref for a reference that is not the one the
+    picture should be predicted from: mostly because a whole anchor before it
+    was lost (the case the subset is about), but also where the reference is
+    unknown, after a Skip or Reset and for the first pictures of the stream.
+    A P picture is in a chain if it has a wrong reference or its reference
+    (the newer anchor) is in one; a B picture if it has one or either of its
+    anchors is in one; an I picture (and a D picture) never is. So the chain
+    runs through the anchors up to the next I picture, and the B pictures
+    after that I that still reference the last anchor of the chain belong to
+    it too. As in the tracker, only displayed I and P pictures (displayed
+    [N], default all) become anchors.
+    """
+    ct = np.asarray(coding_type).astype(np.int64)
+    wrong = np.asarray(misref).reshape(ct.size, 2).astype(bool)
+    shown = np.ones(ct.size, bool) if displayed is None else np.asarray(displayed).astype(bool)
+    out = np.zeros(ct.size, bool)
+    older = newer = False
+    for i in range(ct.size):
+        t = int(ct[i])
+        if t == 2:
+            out[i] = bool(wrong[i].any()) or newer
+        elif t == 3:
+            out[i] = bool(wrong[i].any()) or older or newer
+        if t in (1, 2) and shown[i]:
+            older, newer = newer, bool(out[i])
+    return out
+
+
 def accumulate_run(
     acc: Accumulator,
     rec_id: str,
@@ -660,11 +761,17 @@ def accumulate_run(
     reach: np.ndarray,
     scores: dict[str, np.ndarray],
     b3_picture: np.ndarray,
+    pic_class: np.ndarray | None = None,
+    thresholds: dict[str, np.ndarray] | None = None,
 ) -> None:
     """accumulate_run adds the pictures of one (block, pattern) run.
 
     d, lost, reach and every score (acc.mb_scores) have shape (n, H, W);
-    b3_picture (n,).
+    b3_picture (n,). pic_class (n,) holds the CLASS_CHAIN and CLASS_B_RAN
+    bits of the pictures (default 0); CLASS_NO_LOST is added here from lost
+    and CLASS_CONFIDENT per MB from acc.confident_ref.
+    thresholds gives per extra score the operating threshold of every
+    picture (default: acc.extra for all).
     """
     y = d.astype(np.float32) > acc.threshold
     lostb = lost.astype(bool)
@@ -672,43 +779,65 @@ def accumulate_run(
     # Every lost MB is in S; enforce it so subsets nest even if inputs disagree.
     s_mask = reachb | lostb
     acc.count("lost_outside_reach_mbs", int(np.count_nonzero(lostb & ~reachb)))
-    cell = acc.cell_id(block, pattern)
     n = d.shape[0]
     mbs = d.shape[1] * d.shape[2]
+    pic_class = np.zeros(n, np.int64) if pic_class is None else np.asarray(pic_class, np.int64)
+    pic_class = (pic_class & ~(CLASS_NO_LOST | CLASS_CONFIDENT)) | (~lostb.reshape(n, -1).any(axis=1) * CLASS_NO_LOST)
+    cut = {name: np.full(n, t, np.float32) for name, t in acc.extra.items()}
+    cut.update({name: np.asarray(v, np.float32) for name, v in (thresholds or {}).items()})
+    mb_class = np.broadcast_to(pic_class[:, None, None], d.shape)
+    if acc.confident_ref is not None and acc.confident_ref in scores:
+        ref = scores[acc.confident_ref].astype(np.float32)
+        lo, hi = acc.confident
+        conf = s_mask & ((y & (ref <= lo)) | (~y & (ref >= hi)))
+        mb_class = mb_class | (conf * CLASS_CONFIDENT)
+        pic_class = pic_class | (conf.reshape(n, -1).any(axis=1) * CLASS_CONFIDENT)
     pos = y.reshape(n, -1).sum(axis=1)
     sbin = share_bin(pos / mbs)
-    ys = y[s_mask].astype(np.int64)
-    low = lostb[s_mask].astype(np.int64) * 2 + ys
-    sb_mb = np.broadcast_to(sbin[:, None, None], d.shape)[s_mask]
-    key = (pattern, rec_id)
-    for name in acc.mb_scores:
-        bins, neg = f16_bins(scores[name][s_mask].astype(np.float32))
-        acc.negative[name] += neg
-        _add_sparse(acc.fine[name], key, F16_BINS * 4, bins * 4 + low)
-        acc.coarse[name].append(_entries(cell, (bins >> COARSE_SHIFT) * 4 + low))
-        _add_sparse(acc.strata_fine[name], key, F16_BINS * 2 * SHARE_BINS, (bins * 2 + ys) * SHARE_BINS + sb_mb)
-        acc.strata_coarse[name].append(_entries(cell, ((bins >> COARSE_SHIFT) * 2 + ys) * SHARE_BINS + sb_mb))
-    c = np.bincount(s_mask.ravel().astype(np.int64) * 2 + y.ravel(), minlength=4)
-    nz = np.flatnonzero(c)
-    acc.b1all.append(np.stack([np.full(nz.size, cell), nz >> 1, nz & 1, c[nz]]).astype(np.int64))
+    sb_all = np.broadcast_to(sbin[:, None, None], d.shape)
+    key0 = (pattern, rec_id)
+    for cls in np.unique(mb_class).tolist():
+        in_cls = mb_class == cls
+        sm = s_mask & in_cls
+        cell = acc.cell_id(block, pattern, cls)
+        key = (*key0, cls)
+        ys = y[sm].astype(np.int64)
+        low = lostb[sm].astype(np.int64) * 2 + ys
+        sb_mb = sb_all[sm]
+        for name in acc.mb_scores:
+            bins, neg = f16_bins(scores[name][sm].astype(np.float32))
+            acc.negative[name] += neg
+            _add_sparse(acc.fine[name], key, F16_BINS * 4, bins * 4 + low)
+            acc.coarse[name].append(_entries(cell, (bins >> COARSE_SHIFT) * 4 + low))
+            _add_sparse(acc.strata_fine[name], key, F16_BINS * 2 * SHARE_BINS, (bins * 2 + ys) * SHARE_BINS + sb_mb)
+            acc.strata_coarse[name].append(_entries(cell, ((bins >> COARSE_SHIFT) * 2 + ys) * SHARE_BINS + sb_mb))
+        for name in acc.extra:
+            pred = scores[name].astype(np.float32) > cut[name][:, None, None]
+            acc.op[name].append(_entries(cell, low * 2 + pred[sm]).astype(np.int64))
+        c = np.bincount(s_mask[in_cls].astype(np.int64) * 2 + y[in_cls], minlength=4)
+        nz = np.flatnonzero(c)
+        acc.b1all.append(np.stack([np.full(nz.size, cell), nz >> 1, nz & 1, c[nz]]).astype(np.int64))
     has_reach = s_mask.reshape(n, -1).any(axis=1)
-    sp = np.bincount(sbin[has_reach], minlength=SHARE_BINS)
-    nz = np.flatnonzero(sp)
-    acc.strata_pictures.append(np.stack([np.full(nz.size, cell), nz, sp[nz]]).astype(np.int64))
+    for cls in np.unique(pic_class[has_reach]).tolist():
+        cell = acc.cell_id(block, pattern, cls)
+        sp = np.bincount(sbin[has_reach & (pic_class == cls)], minlength=SHARE_BINS)
+        nz = np.flatnonzero(sp)
+        acc.strata_pictures.append(np.stack([np.full(nz.size, cell), nz, sp[nz]]).astype(np.int64))
     cols = [
         np.full(n, block, dtype=np.float64),
         np.full(n, pattern, dtype=np.float64),
         has_reach.astype(np.float64),
         pos.astype(np.float64),
         np.full(n, mbs, dtype=np.float64),
+        pic_class.astype(np.float64),
         s_mask.reshape(n, -1).sum(axis=1) / mbs,
         scores["B2"].reshape(n, -1).astype(np.float64).mean(axis=1),
         b3_picture.astype(np.float64),
     ]
-    for name, threshold in acc.extra.items():
+    for name in acc.extra:
         a = scores[name].reshape(n, -1)
         cols.append(a.astype(np.float64).mean(axis=1))
-        cols.append((a.astype(np.float32) > threshold).sum(axis=1) / mbs)
+        cols.append((a.astype(np.float32) > cut[name][:, None]).sum(axis=1) / mbs)
     acc.pictures.append(np.stack(cols, axis=1))
 
 
@@ -822,6 +951,15 @@ class ScoreFile:
     values: np.ndarray
     # row is the scores row of every bits picture (-1: not joined, read as 0).
     row: np.ndarray
+    # model is the model column of the scores npz (None: none).
+    model: np.ndarray | None = None
+
+    def take_model(self, rows: np.ndarray) -> np.ndarray:
+        """take_model returns the model value of bits pictures rows (-1: not joined or no model column)."""
+        r = self.row[rows]
+        if self.model is None:
+            return np.full(r.size, -1, np.int64)
+        return np.where(r >= 0, self.model[np.maximum(r, 0)].astype(np.int64), -1)
 
     def take(self, rows: np.ndarray) -> np.ndarray:
         """take returns the maps of bits pictures rows (zeros where not joined)."""
@@ -846,14 +984,37 @@ def load_score_file(
         if tuple(shape[1:]) != tuple(grid) or shape[0] != s_pts.size:
             raise ValueError(f"{path}: {key} has shape {shape}, want ({s_pts.size}, {grid[0]}, {grid[1]})")
         values = r.load(key)
+        model = r.load("model").astype(np.int64) if "model" in r else None
         meta = r.meta()
     finally:
         r.close()
+    if model is not None and model.shape != s_pts.shape:
+        raise ValueError(f"{path}: model has shape {model.shape}, want ({s_pts.size},)")
     row, counts = join_scores(pts, decode_index, use, s_pts, s_dec)
     if s_disp is not None:
         j = row[row >= 0]
         counts["not_displayed"] = int(np.count_nonzero(~s_disp[j]))
-    return ScoreFile(values, row), counts, meta
+    if model is not None:
+        j = row[row >= 0]
+        counts["model_b"] = int(np.count_nonzero(model[j] == MODEL_B))
+    return ScoreFile(values, row, model), counts, meta
+
+
+def model_cuts(acc: Accumulator, extra: dict[str, ScoreFile], idx: np.ndarray) -> dict[str, np.ndarray]:
+    """model_cuts returns, per extra score with per-model thresholds, the threshold of each picture idx.
+
+    A picture takes the threshold of the model that ran on it; a model
+    without its own threshold takes the score's default (acc.extra).
+    """
+    out: dict[str, np.ndarray] = {}
+    for name, by_model in acc.model_thresholds.items():
+        if name in extra:
+            models = extra[name].take_model(idx)
+            cuts = np.full(models.size, acc.extra[name], np.float32)
+            for value, cut in by_model.items():
+                cuts[models == value] = cut
+            out[name] = cuts
+    return out
 
 
 def accumulate_realisation(
@@ -910,8 +1071,16 @@ def accumulate_realisation(
             extra[name] = sf
             score_info[name] = {"path": str(path), "join": sc, "used": int(use.sum()), "meta": smeta}
             for k, v in sc.items():
-                if k != "joined" and v:
+                if k not in ("joined", "model_b") and v:
                     acc.count(f"scores_{name}_{k}", v)
+        for name in acc.model_thresholds:
+            if name in extra and extra[name].model is None:
+                raise ValueError(f"{r.rec_id} r{r.k}: scores {name} has per-model thresholds but no model column")
+        if acc.model_score is not None and acc.model_score in extra and extra[acc.model_score].model is None:
+            raise ValueError(f"{r.rec_id} r{r.k}: model score {acc.model_score} has no model column")
+        misref = bits.load("misref") if "misref" in bits else np.zeros((n, 2), bool)
+        chain = reference_chains(coding, misref, displayed)
+        acc.count("chain_pictures", int(np.count_nonzero(chain & use)))
 
         kinds = classify_vanished(vanished, excluded, pts, displayed)
         for _, kind in kinds:
@@ -936,6 +1105,10 @@ def accumulate_realisation(
                 keys = np.stack([block_ids[gi], pattern_ids[gi]], axis=1)
                 for a, b in _runs(keys):
                     rows = sel[a:b]
+                    cls = chain[start + rows] * CLASS_CHAIN
+                    if acc.model_score is not None and acc.model_score in extra:
+                        cls = cls | (extra[acc.model_score].take_model(start + rows) == MODEL_B) * CLASS_B_RAN
+                    thresholds = model_cuts(acc, extra, start + rows)
                     accumulate_run(
                         acc,
                         r.rec_id,
@@ -949,6 +1122,8 @@ def accumulate_realisation(
                             **{s: sf.take(start + rows) for s, sf in extra.items()},
                         },
                         b3pic[start + rows],
+                        cls,
+                        thresholds,
                     )
             start += m
         info = {
@@ -1003,6 +1178,13 @@ class Group:
     patterns: frozenset[int] | None
     # recs are the recordings included (None: all).
     recs: frozenset[str] | None
+    # need are the CLASS_* bits every included picture and MB has (0: all).
+    need: int = 0
+
+    def has(self, pattern: int, rec: str, cls: int) -> bool:
+        """has tells whether the samples of a (pattern, recording, class) belong to the group."""
+        return ((self.patterns is None or pattern in self.patterns) and (self.recs is None or rec in self.recs)
+                and cls & self.need == self.need)
 
 
 # SUBSET_LOST gives the lost-flag values of each MB subset inside S.
@@ -1017,14 +1199,16 @@ def _cells_in(acc: Accumulator, g: Group) -> np.ndarray:
         ok &= np.isin(np.asarray(acc.cell_pattern, dtype=np.int64), list(g.patterns))
     if g.recs is not None:
         ok &= np.isin(np.asarray(acc.block_rec, dtype=object)[cb], list(g.recs))
+    if g.need:
+        ok &= (np.asarray(acc.cell_class, dtype=np.int64) & g.need) == g.need
     return ok
 
 
 def _fine_hist(acc: Accumulator, score: str, g: Group) -> np.ndarray:
     """_fine_hist sums the exact histograms of a score over a group: shape (F16_BINS, 2 lost, 2 y)."""
     h = np.zeros(F16_BINS * 4, dtype=np.int64)
-    for (pattern, rec), c in acc.fine[score].items():
-        if (g.patterns is None or pattern in g.patterns) and (g.recs is None or rec in g.recs):
+    for (pattern, rec, cls), c in acc.fine[score].items():
+        if g.has(pattern, rec, cls):
             h += c
     return h.reshape(F16_BINS, 2, 2)
 
@@ -1155,22 +1339,26 @@ class _Resamples:
     shift: dict[str, float]
 
 
-def paired_differences(results: dict[str, dict[str, Any]], extra: list[str], alpha: float) -> None:
+def paired_differences(
+    results: dict[str, dict[str, Any]], extra: list[str], alpha: float, pairs: Iterable[tuple[str, str]] = ()
+) -> None:
     """paired_differences adds "diff" to the result of every extra score and drops the kept resamples.
 
     results maps score names to results of one subset, share bin or target.
-    For each DIFF_BASES baseline present, "diff" holds per DIFF_STATS
+    For each DIFF_BASES baseline present, and each base of a (name, base)
+    pair of the score (another extra score), "diff" holds per DIFF_STATS
     statistic the point difference (extra - baseline) and, when both were
     resampled with the same seed and blocks (the same draws), the percentile
     interval of the per-resample differences, shifted by the difference of
     the binning shifts.
     """
+    pairs = list(pairs)
     for name in extra:
         ra = results.get(name)
         if ra is None:
             continue
         diff: dict[str, Any] = {}
-        for base in DIFF_BASES:
+        for base in [*DIFF_BASES, *(b for a, b in pairs if a == name)]:
             rb = results.get(base)
             if rb is None:
                 continue
@@ -1217,7 +1405,17 @@ def mb_results(acc: Accumulator, g: Group, opts: argparse.Namespace) -> dict[str
             seed = opts.seed + SEED_SUBSET + i
             out.setdefault(score, {})[subset] = _ranking_result(fine, coarse, cell_block, lv, opts, seed)
     for subset in SUBSET_LOST:
-        paired_differences({score: out[score][subset] for score in acc.mb_scores}, list(acc.extra), opts.alpha)
+        paired_differences({score: out[score][subset] for score in acc.mb_scores}, list(acc.extra), opts.alpha,
+                           acc.pairs)
+    # Every extra score at its operating threshold (per picture: of the model that ran).
+    for name in acc.extra:
+        x = np.concatenate(acc.op[name], axis=1) if acc.op[name] else np.zeros((3, 0), np.int64)
+        x = x[:, cells[x[0]]]
+        for i, (subset, lv) in enumerate(SUBSET_LOST.items()):
+            xs = x[:, np.isin(x[1] >> 2, lv)]
+            seed = opts.seed + SEED_B1 + i
+            out[name][subset]["at_threshold"] = _binary_result(cell_block[xs[0]], xs[1] & 1, (xs[1] >> 1) & 1, xs[2],
+                                                               opts, seed)
     # B1 inside S: precision only (recall is 1 by construction). Any score's
     # entries cover S, so per-block counts come from those of B2.
     e = _coarse_entries(acc, "B2", cells)
@@ -1258,8 +1456,8 @@ def stratified_results(acc: Accumulator, g: Group, opts: argparse.Namespace) -> 
         )
     for score in acc.mb_scores:
         h = np.zeros(F16_BINS * 2 * SHARE_BINS, dtype=np.int64)
-        for (pattern, rec), c in acc.strata_fine[score].items():
-            if (g.patterns is None or pattern in g.patterns) and (g.recs is None or rec in g.recs):
+        for (pattern, rec, cls), c in acc.strata_fine[score].items():
+            if g.has(pattern, rec, cls):
                 h += c
         h = h.reshape(F16_BINS, 2, SHARE_BINS)
         e = np.concatenate(acc.strata_coarse[score], axis=1) if acc.strata_coarse[score] else np.zeros((3, 0), np.int32)
@@ -1283,7 +1481,7 @@ def stratified_results(acc: Accumulator, g: Group, opts: argparse.Namespace) -> 
             out[b]["positive_rate"] = r["positives"] / r["mbs"] if r["mbs"] else float("nan")
             out[b]["scores"][score] = r
     for b in range(SHARE_BINS):
-        paired_differences(out[b]["scores"], list(acc.extra), opts.alpha)
+        paired_differences(out[b]["scores"], list(acc.extra), opts.alpha, acc.pairs)
     return out
 
 
@@ -1303,13 +1501,16 @@ def picture_results(acc: Accumulator, g: Group, opts: argparse.Namespace) -> dic
         ok &= np.isin(pic[:, PIC_PATTERN].astype(np.int64), list(g.patterns))
     if g.recs is not None:
         ok &= np.isin(block_rec[blocks], list(g.recs))
+    if g.need:
+        ok &= (pic[:, PIC_CLASS].astype(np.int64) & g.need) == g.need
     pic = pic[ok]
     has_reach = pic[:, PIC_REACH] > 0
     targets = picture_targets(pic, acc.k)
     broken = targets[target_keys(acc.k)[0]]
     vanished = {kind: 0 for kind in VANISHED_KINDS}
     for rec, p, kind in acc.vanished:
-        if (g.patterns is None or p in g.patterns) and (g.recs is None or rec in g.recs):
+        # Vanished pictures have no class: they count in the groups without a class condition only.
+        if not g.need and g.has(p, rec, 0):
             vanished[kind] += 1
     res: dict[str, Any] = {
         "pictures": int(pic.shape[0]),
@@ -1349,7 +1550,8 @@ def picture_results(acc: Accumulator, g: Group, opts: argparse.Namespace) -> dic
                 curves[name] = metrics.pr_points(curve)
         # Paired differences for the extra scores' picture scores (<name> and <name>_count).
         extra_pic = [n for n in names if n not in PICTURE_SCORES]
-        paired_differences(tres["scores"], extra_pic, opts.alpha)
+        pairs = [*acc.pairs, *((f"{a}_count", f"{b}_count") for a, b in acc.pairs)]
+        paired_differences(tres["scores"], extra_pic, opts.alpha, pairs)
         if ti == 0:
             for name in names:
                 res[name] = {**tres["scores"][name], "pr_curve": curves[name]}
@@ -1357,8 +1559,18 @@ def picture_results(acc: Accumulator, g: Group, opts: argparse.Namespace) -> dic
     return res
 
 
+def subset_groups(acc: Accumulator) -> list[Group]:
+    """subset_groups returns the subset groups (all recordings) that acc can have samples of."""
+    out = [Group("subset:chain", None, None, CLASS_CHAIN), Group("subset:no_lost", None, None, CLASS_NO_LOST)]
+    if acc.confident_ref is not None:
+        out.append(Group(f"subset:{acc.confident_ref}_confident_error", None, None, CLASS_CONFIDENT))
+    if acc.model_score is not None:
+        out.append(Group("subset:b_ran", None, None, CLASS_B_RAN))
+    return out
+
+
 def groups(acc: Accumulator, primary: str | None) -> list[Group]:
-    """groups returns the result groups: all, each pattern, and the primary recording."""
+    """groups returns the result groups: all, each pattern, the primary recording and the subsets."""
     out = [Group("all", None, None)]
     for name, pid in sorted(acc.patterns.items()):
         out.append(Group(f"pattern:{name}", frozenset([pid]), None))
@@ -1367,7 +1579,7 @@ def groups(acc: Accumulator, primary: str | None) -> list[Group]:
         if "srcts" in acc.patterns:
             srcts = frozenset([acc.patterns["srcts"]])
             out.append(Group(f"primary:{primary}:pattern:srcts", srcts, frozenset([primary])))
-    return out
+    return out + subset_groups(acc)
 
 
 # --- markdown ---------------------------------------------------------------------
@@ -1427,9 +1639,20 @@ def markdown(doc: dict[str, Any]) -> str:
                 cover = f"; joined {joined} of {used} used pictures ({pct:.2f}%)"
                 if joined < used:
                     cover += " **INCOMPLETE: the rest are read as 0**"
-            lines.append(
-                f"- {name}: `{e['pattern']}` key {e['key']}, threshold {e['threshold']:g} ({e['threshold_source']}){cover}"
-            )
+            shown = f"threshold {e['threshold']:g}"
+            if e.get("threshold_b") is not None:
+                shown = f"threshold A {e['threshold']:g}, B {e['threshold_b']:g}; model B ran on {e.get('model_b_pictures', 0)}"
+            lines.append(f"- {name}: `{e['pattern']}` key {e['key']}, {shown} ({e['threshold_source']}){cover}")
+        sub = m.get("subsets") or {}
+        lines += ["", "Subsets: subset:chain = pictures in wrong-reference chains (a whole anchor lost); "
+                  "subset:no_lost = pictures without lost MBs"
+                  + (f"; subset:{sub['confident_ref']}_confident_error = MBs where {sub['confident_ref']} is "
+                     f"confidently wrong (p <= {sub['confident'][0]:g} on y = 1 or p >= {sub['confident'][1]:g} "
+                     "on y = 0), pictures with such an MB" if sub.get("confident_ref") else "")
+                  + (f"; subset:b_ran = pictures where model B ran ({sub['model_score']})"
+                     if sub.get("model_score") else "") + "."]
+        if m.get("diff_pairs"):
+            lines.append("Paired differences: " + ", ".join(f"{a} - {b}" for a, b in m["diff_pairs"]) + ".")
     lines += [
         "",
         "## Counts",
@@ -1494,8 +1717,22 @@ def markdown(doc: dict[str, Any]) -> str:
                 cells = [_cells(b["scores"][s], ["ap"])[0] if s in b["scores"] else "n/a" for s in mb_scores]
                 lines.append(_row([b["bin"], b["pictures"], b.get("mbs", 0), _fmt(b.get("positive_rate")), *cells]))
         if extra:
+            lines += _op_lines(g, list(extra))
             lines += _diff_lines(g, list(extra))
     return "\n".join(lines) + "\n"
+
+
+def _op_lines(g: dict[str, Any], extra: list[str]) -> list[str]:
+    """_op_lines renders the extra scores at their operating thresholds."""
+    lines = ["", "### Extra scores at their operating threshold (inside S)", "",
+             _row(["score", "subset", "MBs", "pos", "predicted", "precision", "recall"]), _row(["---"] * 7)]
+    for name in extra:
+        for subset in SUBSETS:
+            r = g["mb"].get(name, {}).get(subset, {}).get("at_threshold")
+            if r is not None:
+                lines.append(_row([name, subset, r["mbs"], r["positives"], r["predicted"],
+                                   *_cells(r, ["precision", "recall"])]))
+    return lines
 
 
 def _fmt_diff(e: dict[str, Any] | None) -> str:
@@ -1512,10 +1749,10 @@ def _fmt_diff(e: dict[str, Any] | None) -> str:
 
 
 def _diff_lines(g: dict[str, Any], extra: list[str]) -> list[str]:
-    """_diff_lines renders the paired differences of the extra scores against the DIFF_BASES baselines."""
+    """_diff_lines renders the paired differences of the extra scores against the baselines and paired scores."""
     lines = [
         "",
-        "### Paired differences (extra score - baseline; 95% CI of the per-resample differences, "
+        "### Paired differences (extra score - baseline or paired score; 95% CI of the per-resample differences, "
         "\"*\" marks a CI that excludes 0)",
         "",
         _row(["score", "vs", "level", *(f"d {st}" for st in DIFF_STATS)]),
@@ -1631,6 +1868,63 @@ def resolve_count_threshold(spec: ScoreSpec, paths: list[Path]) -> tuple[float, 
     return DEFAULT_COUNT_THRESHOLD, "default (no npz meta threshold)"
 
 
+# META_THRESHOLD_B is the npz meta key of model B's operating threshold (m2vcrun with frames).
+META_THRESHOLD_B = "threshold_b"
+
+
+def model_meta_thresholds(meta: dict[str, Any]) -> dict[int, float] | None:
+    """model_meta_thresholds returns the per-model thresholds of a scores npz meta (model value: threshold), or None.
+
+    An npz of m2vcrun with frames gives model A's threshold (threshold) and
+    model B's (threshold_b); one without frames has none.
+    """
+    a, b = meta_threshold(meta), meta.get(META_THRESHOLD_B)
+    if a is None or not isinstance(b, (int, float)) or isinstance(b, bool) or not math.isfinite(b):
+        return None
+    return {0: a, MODEL_B: float(b)}
+
+
+def resolve_model_thresholds(spec: ScoreSpec, paths: list[Path]) -> dict[int, float] | None:
+    """resolve_model_thresholds returns the per-model thresholds of an extra score, or None.
+
+    None when @threshold fixes the threshold, or when no scores file has
+    per-model thresholds. Files that disagree, or have them only in part,
+    are an error.
+    """
+    if spec.threshold is not None:
+        return None
+    found = {}
+    for p in paths:
+        r = NpzReader(p)
+        try:
+            found[str(p)] = model_meta_thresholds(r.meta())
+        finally:
+            r.close()
+    values = {tuple(sorted(v.items())) for v in found.values() if v is not None}
+    if len(values) > 1 or (values and None in found.values()):
+        raise SystemExit(f"scores {spec.name}: the npz meta per-model thresholds disagree: {found}; give @threshold")
+    return dict(values.pop()) if values else None
+
+
+def parse_pair(text: str) -> tuple[str, str]:
+    """parse_pair parses "NAME:BASE" of --diff."""
+    a, sep, b = text.partition(":")
+    if not sep or not a or not b or a == b:
+        raise argparse.ArgumentTypeError(f"bad pair {text!r}: want NAME:BASE of two extra scores")
+    return a, b
+
+
+def parse_bounds(text: str) -> tuple[float, float]:
+    """parse_bounds parses "LO:HI" of --confident (0 <= LO < HI <= 1)."""
+    try:
+        lo, hi = (float(v) for v in text.split(":"))
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"bad bounds {text!r}: want LO:HI") from e
+    if not 0 <= lo < hi <= 1:
+        raise argparse.ArgumentTypeError(f"bad bounds {text!r}: want 0 <= LO < HI <= 1")
+    return lo, hi
+
+
 def run(opts: argparse.Namespace) -> dict[str, Any]:
     """run evaluates one fold and writes the JSON and markdown outputs."""
     data = opts.data.expanduser() if opts.data else common.data_dir()
@@ -1651,11 +1945,37 @@ def run(opts: argparse.Namespace) -> dict[str, Any]:
             if not path.exists():
                 raise SystemExit(f"scores {spec.name}: {path} missing")
             r.scores[spec.name] = path
+    names = {s.name for s in specs}
+    for a, b in opts.diff:
+        if a not in names or b not in names:
+            raise SystemExit(f"--diff {a}:{b}: both must be --scores names")
+    if opts.confident_ref is not None and opts.confident_ref not in names:
+        raise SystemExit(f"--confident-ref {opts.confident_ref}: not a --scores name")
+    if opts.model_score is not None and opts.model_score not in names:
+        raise SystemExit(f"--model-score {opts.model_score}: not a --scores name")
     extra_meta = {}
+    by_model: dict[str, dict[int, float]] = {}
     for spec in specs:
-        threshold, source = resolve_count_threshold(spec, [r.scores[spec.name] for r in reals])
+        paths = [r.scores[spec.name] for r in reals]
+        threshold, source = resolve_count_threshold(spec, paths)
         extra_meta[spec.name] = {"pattern": spec.pattern, "key": spec.key, "threshold": threshold, "threshold_source": source}
-    acc = Accumulator(opts.threshold, opts.k, extra={n: e["threshold"] for n, e in extra_meta.items()})
+        mt = resolve_model_thresholds(spec, paths)
+        if mt is not None:
+            by_model[spec.name] = mt
+            extra_meta[spec.name]["threshold"] = mt[0]
+            extra_meta[spec.name]["threshold_b"] = mt[MODEL_B]
+            extra_meta[spec.name]["threshold_source"] = "npz meta per-model thresholds (threshold, threshold_b)"
+    model_score = opts.model_score or next(iter(by_model), None)
+    acc = Accumulator(
+        opts.threshold,
+        opts.k,
+        extra={n: e["threshold"] for n, e in extra_meta.items()},
+        pairs=list(opts.diff),
+        confident_ref=opts.confident_ref,
+        confident=opts.confident,
+        model_thresholds=by_model,
+        model_score=model_score,
+    )
     keys = {s.name: s.key for s in specs}
     inputs = []
     for r in reals:
@@ -1664,6 +1984,7 @@ def run(opts: argparse.Namespace) -> dict[str, Any]:
     for name, e in extra_meta.items():
         e["used"] = sum(i["scores"][name]["used"] for i in inputs)
         e["joined"] = sum(i["scores"][name]["join"]["joined"] for i in inputs)
+        e["model_b_pictures"] = sum(i["scores"][name]["join"].get("model_b", 0) for i in inputs)
     for name, n in acc.negative.items():
         if n:
             acc.count(f"negative_{name}_clipped_mbs", n)
@@ -1694,6 +2015,14 @@ def run(opts: argparse.Namespace) -> dict[str, Any]:
             "picture_targets": target_keys(acc.k),
             "share_edges": list(SHARE_EDGES),
             "extra_scores": extra_meta,
+            "diff_pairs": [list(x) for x in acc.pairs],
+            "subsets": {
+                "chain": "pictures in wrong-reference chains (reference_chains on bits misref)",
+                "no_lost": "pictures without lost MBs",
+                "confident_ref": acc.confident_ref,
+                "confident": list(acc.confident),
+                "model_score": acc.model_score,
+            },
             "blocks_used": int(np.unique(np.concatenate(acc.pictures)[:, PIC_BLOCK]).size) if acc.pictures else 0,
             "counts": acc.counts,
             "m2vconceal": common.git_info(common.REPO),
@@ -1732,6 +2061,7 @@ def selftest() -> None:
     assert _fmt(0.5, {"lo": 0.51, "hi": 0.6}).endswith(" *")
     assert _fmt(float("nan"), None) == "n/a"
     _selftest_scores()
+    _selftest_subsets()
     print("evaluate selftest: passed")
 
 
@@ -1838,7 +2168,7 @@ def _selftest_scores() -> None:
     pr = picture_results(acc, g, opts)
     st = stratified_results(acc, g, opts)
     def same(a: dict[str, Any], b: dict[str, Any]) -> bool:
-        return _clean({k: v for k, v in a.items() if k != "diff"}) == _clean(b)
+        return _clean({k: v for k, v in a.items() if k not in ("diff", "at_threshold")}) == _clean(b)
 
     def zero_diff(r: dict[str, Any]) -> bool:
         # A sample without positives has NaN statistics and no resamples.
@@ -1870,6 +2200,164 @@ def _selftest_scores() -> None:
         got = st[b]["scores"]["B2"]["ap"]
         assert (np.isnan(want) and np.isnan(got)) or abs(float(want) - got) < 1e-12, (b, want, got)
     print("evaluate selftest (scores): passed")
+
+
+def _direct_ap(y: np.ndarray, s: np.ndarray) -> float:
+    """_direct_ap returns the AP of samples."""
+    return float(metrics.average_precision(*_tp_fp(metrics.curve_from_samples(y, s.astype(np.float64)))))
+
+
+def _selftest_subsets() -> None:
+    """_selftest_subsets checks the reference chains, the subsets, per-model thresholds and paired score differences."""
+    import tempfile
+
+    # Decode order I P B B P B B I B B P; the second P lost its reference.
+    ct = np.array([1, 2, 3, 3, 2, 3, 3, 1, 3, 3, 2])
+    wrong = np.zeros((ct.size, 2), bool)
+    wrong[4, 0] = True
+    got = reference_chains(ct, wrong).tolist()
+    assert got == [False, False, False, False, True, True, True, False, True, True, False], got
+    wrong[:] = False
+    wrong[2, 1] = True
+    assert reference_chains(ct, wrong).nonzero()[0].tolist() == [2]
+    assert not reference_chains(ct, np.zeros((ct.size, 2), bool)).any()
+    # An I or P picture that is not displayed does not become an anchor: the
+    # chain of the P at 4 skips the undisplayed I at 7 and reaches the B at 8
+    # and 9 and the P at 10 through the P at 4.
+    wrong[:] = False
+    wrong[4, 0] = True
+    shown = np.ones(ct.size, bool)
+    shown[7] = False
+    got = reference_chains(ct, wrong, shown).tolist()
+    assert got == [False, False, False, False, True, True, True, False, True, True, True], got
+    # Thresholds of the model that ran.
+    assert model_meta_thresholds({"threshold": 0.4, "threshold_b": 0.6}) == {0: 0.4, MODEL_B: 0.6}
+    assert model_meta_thresholds({"threshold": 0.4}) is None
+    assert model_meta_thresholds({"threshold_b": 0.6}) is None
+    assert parse_pair("B:A") == ("B", "A") and parse_bounds("0.2:0.7") == (0.2, 0.7)
+    for f, bad in ((parse_pair, "A"), (parse_pair, "A:A"), (parse_bounds, "0.5:0.5"), (parse_bounds, "x")):
+        try:
+            f(bad)
+        except argparse.ArgumentTypeError:
+            continue
+        raise AssertionError(f"accepted {bad!r}")
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = []
+        metas = ({"threshold": 0.4, "threshold_b": 0.6}, {"threshold": 0.4, "threshold_b": 0.6},
+                 {"threshold": 0.4, "threshold_b": 0.5}, {"threshold": 0.4})
+        for i, meta in enumerate(metas):
+            paths.append(Path(tmp) / f"s{i}.npz")
+            np.savez(paths[-1], pts=np.array([10, 20, 30]), decode_index=np.arange(3), model=np.array([0, 1, 1], np.uint8),
+                     p=np.zeros((3, 2, 2), np.float16), meta=np.frombuffer(json.dumps(meta).encode(), np.uint8))
+        spec = ScoreSpec("B", "x")
+        assert resolve_model_thresholds(spec, paths[:2]) == {0: 0.4, MODEL_B: 0.6}
+        assert resolve_model_thresholds(spec, paths[3:]) is None
+        assert resolve_model_thresholds(ScoreSpec("B", "x", threshold=0.5), paths[:2]) is None
+        for bad in (paths[:3], paths[1:2] + paths[3:]):
+            try:
+                resolve_model_thresholds(spec, bad)
+            except SystemExit:
+                continue
+            raise AssertionError(f"accepted disagreeing per-model thresholds {bad}")
+        sf, c, _ = load_score_file(paths[0], "p", np.array([30, 10, 40]), np.array([2, 0, 3]),
+                                   np.array([True, True, False]), (2, 2))
+        assert sf.take_model(np.arange(3)).tolist() == [1, 0, -1] and c["model_b"] == 1, (sf.row, c)
+        # Per-picture thresholds follow the model that ran; a model without its own threshold takes the default.
+        macc = Accumulator(DEFAULT_THRESHOLD, 3, extra={"B": 0.5}, model_thresholds={"B": {0: 0.4, MODEL_B: 0.6}})
+        cuts = model_cuts(macc, {"B": sf, "A": sf}, np.array([1, 0, 2, 0]))
+        assert set(cuts) == {"B"} and cuts["B"].tolist() == [np.float32(0.4), np.float32(0.6), 0.5, np.float32(0.6)], cuts
+    # Classes: "all" is unchanged by them; each subset equals a direct computation.
+    rng = np.random.default_rng(7)
+    plain = Accumulator(DEFAULT_THRESHOLD, 3, extra={"A": 0.3, "B": 0.3})
+    acc = Accumulator(DEFAULT_THRESHOLD, 3, extra={"A": 0.3, "B": 0.3}, pairs=[("B", "A")], confident_ref="A",
+                      model_thresholds={"B": {0: 0.3, MODEL_B: 0.6}}, model_score="B")
+    want: dict[str, list[tuple[np.ndarray, ...]]] = {"chain": [], "no_lost": [], "conf": [], "op": []}
+    pic_rows = []
+    for blk in range(40):
+        n, h, w = 5, 6, 7
+        lost = (rng.random((n, h, w)) < 0.1) & (rng.random((n, 1, 1)) < 0.6)
+        reach = lost | (rng.random((n, h, w)) < rng.uniform(0, 0.8))
+        frac = np.where(reach, rng.random((n, h, w)), 0).astype(np.float16)
+        d = np.where(reach, rng.gamma(1.0, 4 + 12 * frac.astype(np.float32)), 0).astype(np.float16)
+        a = np.clip(frac.astype(np.float32) + rng.normal(0, 0.3, frac.shape), 0, 1).astype(np.float16)
+        sc = {"B2": frac, "B2max": frac, "B3": (frac * 0.5).astype(np.float16), "A": a, "B": a.copy()}
+        chain = rng.random(n) < 0.4
+        model = (rng.random(n) < 0.5).astype(np.int64)
+        cls = chain * CLASS_CHAIN | (model == MODEL_B) * CLASS_B_RAN
+        cut = np.where(model == MODEL_B, 0.6, 0.3).astype(np.float32)
+        args = (acc.block_id("rec", blk), acc.pattern_id("p"), d, lost, reach, sc, rng.random(n))
+        accumulate_run(acc, "rec", *args, cls, {"B": cut})
+        plain.block_id("rec", blk)
+        plain.pattern_id("p")
+        accumulate_run(plain, "rec", *args)
+        y = d.astype(np.float32) > DEFAULT_THRESHOLD
+        s_mask = reach | lost
+        no_lost = ~lost.reshape(n, -1).any(axis=1)
+        conf = s_mask & ((y & (a <= 0.1)) | (~y & (a >= 0.9)))
+        want["chain"].append((y[s_mask & chain[:, None, None]], frac[s_mask & chain[:, None, None]]))
+        want["no_lost"].append((y[s_mask & no_lost[:, None, None]], frac[s_mask & no_lost[:, None, None]]))
+        want["conf"].append((y[conf], frac[conf]))
+        pred = a.astype(np.float32) > cut[:, None, None]
+        want["op"].append((y[s_mask], pred[s_mask]))
+        pic_rows.append((chain, conf.reshape(n, -1).any(axis=1)))
+    opts = argparse.Namespace(bootstrap=20, seed=0, alpha=0.05, max_bins=64)
+    gs = {g.name: g for g in groups(acc, None)}
+    assert set(gs) == {"all", "pattern:p", "subset:chain", "subset:no_lost", "subset:A_confident_error",
+                       "subset:b_ran"}, set(gs)
+    res = {name: {"mb": mb_results(acc, g, opts), "picture": picture_results(acc, g, opts),
+                  "stratified": stratified_results(acc, g, opts)} for name, g in gs.items()}
+    g0 = Group("all", None, None)
+    ref = {"mb": mb_results(plain, g0, opts), "picture": picture_results(plain, g0, opts),
+           "stratified": stratified_results(plain, g0, opts)}
+
+    def strip(x: Any) -> Any:
+        """strip drops the paired differences against A and the operating points that depend on thresholds."""
+        if isinstance(x, dict):
+            return {k: strip(v) for k, v in x.items() if k not in ("at_threshold", "diff") and not k.startswith("B_")}
+        if isinstance(x, list):
+            return [strip(v) for v in x]
+        return x
+
+    assert _clean(strip(res["all"]["mb"])) == _clean(strip(ref["mb"]))
+    assert _clean(strip(res["all"]["stratified"])) == _clean(strip(ref["stratified"]))
+    ra, rb = _clean(res["all"]["picture"]), _clean(ref["picture"])
+    for key in ("pictures", "pictures_with_reach", "broken"):
+        assert ra[key] == rb[key]
+    assert _clean(strip(ra["targets"]["broken_k3"]["scores"]["B2"])) == _clean(strip(rb["targets"]["broken_k3"]["scores"]["B2"]))
+    for name, sub in (("subset:chain", "chain"), ("subset:no_lost", "no_lost"), ("subset:A_confident_error", "conf")):
+        ys, fs = (np.concatenate(v) for v in zip(*want[sub]))
+        got = res[name]["mb"]["B2"]["reach"]
+        assert got["mbs"] == ys.size and abs(got["ap"] - _direct_ap(ys, fs)) < 1e-12, (name, got["ap"])
+    assert res["subset:no_lost"]["mb"]["B2"]["lost"]["mbs"] == 0
+    chains, confs = (np.concatenate(v) for v in zip(*pic_rows))
+    assert res["subset:chain"]["picture"]["pictures"] == int(chains.sum())
+    assert res["subset:A_confident_error"]["picture"]["pictures"] == int(confs.sum())
+    # B at the per-picture thresholds of its model.
+    ys, ps = (np.concatenate(v) for v in zip(*want["op"]))
+    op = res["all"]["mb"]["B"]["reach"]["at_threshold"]
+    tp = int((ys & ps).sum())
+    assert op["predicted"] == int(ps.sum()) and abs(op["precision"] - tp / ps.sum()) < 1e-12
+    assert abs(op["recall"] - tp / ys.sum()) < 1e-12 and "ci" in op
+    assert res["all"]["mb"]["A"]["reach"]["at_threshold"]["predicted"] != op["predicted"]
+    # B equal to A: zero paired differences with zero-width CIs, for MBs, pictures and share bins.
+    for r in (res["all"]["mb"]["B"][k] for k in SUBSETS):
+        if "ci" in r:
+            assert all(r["diff"]["A"][st] == {"diff": 0.0, "lo": 0.0, "hi": 0.0} for st in DIFF_STATS), r["diff"]
+    t = res["all"]["picture"]["targets"]["broken_k3"]["scores"]
+    assert all(t["B"]["diff"]["A"][st] == {"diff": 0.0, "lo": 0.0, "hi": 0.0} for st in DIFF_STATS)
+    assert "A_count" in t["B_count"]["diff"] and "A" not in res["all"]["mb"]["A"]["reach"]["diff"]
+    assert any("A" in b["scores"]["B"]["diff"] for b in res["all"]["stratified"])
+    doc = {"meta": {"fold": "f", "threshold": DEFAULT_THRESHOLD, "k": 3, "bootstrap": 20, "test_recordings": ["rec"],
+                    "primary": None, "counts": {}, "mb_scores": acc.mb_scores, "diff_pairs": [["B", "A"]],
+                    "extra_scores": {"A": {"pattern": "x", "key": "p", "threshold": 0.3, "threshold_source": "spec"},
+                                     "B": {"pattern": "y", "key": "p", "threshold": 0.3, "threshold_b": 0.6,
+                                           "threshold_source": "meta", "model_b_pictures": 3}},
+                    "subsets": {"confident_ref": "A", "confident": [0.1, 0.9], "model_score": "B"}},
+           "groups": _clean(res)}
+    md = markdown(doc)
+    assert "## subset:A_confident_error" in md and "| B | A | MB reach |" in md and "threshold A 0.3, B 0.6" in md
+    assert "operating threshold" in md
+    print("evaluate selftest (subsets): passed")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -1904,6 +2392,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--allow-missing-scores",
         action="store_true",
         help="read used pictures that a scores file does not cover as 0 instead of failing",
+    )
+    p.add_argument(
+        "--diff",
+        type=parse_pair,
+        action="append",
+        default=[],
+        help="paired differences NAME - BASE of two --scores names, e.g. B:A (repeatable)",
+    )
+    p.add_argument("--confident-ref", default=None, help="--scores name whose confident errors form a subset")
+    p.add_argument(
+        "--confident",
+        type=parse_bounds,
+        default=DEFAULT_CONFIDENT,
+        help="LO:HI: a confident error is p <= LO on a positive MB or p >= HI on a negative (default 0.1:0.9)",
+    )
+    p.add_argument(
+        "--model-score",
+        default=None,
+        help="--scores name whose model column defines subset:b_ran (default: the first with per-model thresholds)",
     )
     p.add_argument("--stem", default="", help="output file stem (default: baselines|scores_<fold>[_<tag>])")
     opts = p.parse_args(argv)

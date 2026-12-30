@@ -1,14 +1,14 @@
-"""Generate the parity fixtures of model A in testdata/nn (synthetic data only).
+"""Generate the parity fixtures of models A and B in testdata/nn (synthetic data only).
 
-Each case is a model with random weights (a fixed seed per case), random
+Each case is a model of kind A or B (model.py) with random weights (a fixed seed per case), random
 inputs and the outputs of the PyTorch model on the CPU in float32. The Go test
 internal/nn/fixture_test.go runs the same inputs through internal/nn and
 compares within 1e-5. Nothing here is derived from recordings.
 
 Files (see testdata/nn/README.md):
 
-* ``fixtures.json``: the manifest; per case the weights file, the data file,
-  the grid size, the number of samples and the arrays of the data file
+* ``fixtures.json``: the manifest; per case the model kind, the weights
+  file, the data file, the grid size, the number of samples and the arrays of the data file
   (name, dtype, shape, byte offset).
 * ``headers.json``: JSON headers that internal/nn and export.decode must
   both accept or both reject (see header_cases).
@@ -36,7 +36,7 @@ import numpy as np
 import torch
 
 from . import common, export
-from .model import DEFAULT_DILATIONS, ModelA
+from .model import DEFAULT_DILATIONS, KIND_B, Model, make
 
 # OUT is the fixture directory of the repository.
 OUT = common.REPO / "testdata" / "nn"
@@ -80,24 +80,31 @@ class Case:
     grid_width: int
     # samples is the number of input samples.
     samples: int
+    # kind is the model kind, "A" or "B" (the header key "model").
+    kind: str = "A"
 
 
 # CASES are the fixtures: small grids, grids smaller than the dilation, a
-# width and channel counts that are no multiple of four, and a full picture.
+# width and channel counts that are no multiple of four, and a full picture;
+# then models of kind B with the input sizes of feature schema 2, without and
+# with recurrence (34/20 and 35/21). The B weights are also those of the
+# root package's tests and benchmarks of EstimateFrame.
 CASES = (
     Case("c8-9x7", 1, 21, 16, 8, (1, 2), 7, 9, 3),
     Case("c24-9x7", 2, 22, 17, 24, DEFAULT_DILATIONS, 7, 9, 2),
     Case("c10-5x13", 3, 22, 17, 10, (1, 3, 1), 13, 5, 2),
     Case("c24-90x68", 4, 21, 16, 24, DEFAULT_DILATIONS, 68, 90, 1),
+    Case("b8-9x7", 5, *KIND_B.sizes(False), 8, (1, 2), 7, 9, 2, kind="B"),
+    Case("b24-9x7", 6, *KIND_B.sizes(True), 24, DEFAULT_DILATIONS, 7, 9, 2, kind="B"),
 )
 
 
-def random_model(case: Case, rng: np.random.Generator) -> ModelA:
+def random_model(case: Case, rng: np.random.Generator) -> Model:
     """random_model returns a model of the case with weights uniform within +-GAIN/sqrt(fan-in).
 
     Biases are uniform within +-1/sqrt(fan-in), as PyTorch initialises them.
     """
-    model = ModelA(case.channels, case.scalars, case.width, case.dilations)
+    model = make(case.kind, case.channels, case.scalars, case.width, case.dilations)
     state = {}
     fan_in = 1
     for name, v in model.state_dict().items():
@@ -219,7 +226,14 @@ def header_cases() -> dict:
         del h[key]
         add(f"missing {key}", dump(h))
         changed(f"null {key}", key, None)
-    changed("model B", "model", "B")
+    changed("valid model B", "model", "B", True)
+    h = json.loads(raw)
+    h["model"], h["feature_schema"] = "B", 2
+    add("valid model B of feature schema 2", dump(h), True)
+    changed("model C", "model", "C")
+    changed("model in lower case", "model", "b")
+    changed("model empty", "model", "")
+    changed("model list", "model", ["B"])
     changed("model number", "model", 1)
     changed("feature schema 0", "feature_schema", 0)
     changed("feature schema too large", "feature_schema", 2**31)
@@ -288,6 +302,7 @@ def manifest(listings: dict[str, list[dict]]) -> dict:
         "cases": [
             {
                 "name": c.name,
+                "model": c.kind,
                 "weights": f"{c.name}.m2vcnn",
                 "data": f"{c.name}.bin",
                 "height": c.height,
@@ -307,6 +322,10 @@ def check(out: Path) -> int:
     for c in CASES:
         weights, data, listing = build(c)
         listings[c.name] = listing
+        if not (out / f"{c.name}.m2vcnn").is_file() or not (out / f"{c.name}.bin").is_file():
+            print(f"{c.name}: files missing")
+            status = 1
+            continue
         if (out / f"{c.name}.m2vcnn").read_bytes() != weights:
             print(f"{c.name}: weights differ")
             status = 1
@@ -338,7 +357,7 @@ def check(out: Path) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """main is the command-line entry point."""
-    parser = argparse.ArgumentParser(description="Generate the model A parity fixtures (synthetic).")
+    parser = argparse.ArgumentParser(description="Generate the parity fixtures of models A and B (synthetic).")
     parser.add_argument("--out", type=Path, default=OUT, help="fixture directory (default: testdata/nn)")
     parser.add_argument("--check", action="store_true", help="compare with the existing files instead of writing")
     args = parser.parse_args(argv)

@@ -7,12 +7,16 @@
 // the other way round: the root package sets Attach when it is initialised.
 package inspect
 
-// Input is the input of the network for a picture and its output.
+// Input is the input of the network that ran for a picture and its output.
 type Input struct {
 	// Width and Height are the size of the grid in macroblocks.
 	Width, Height int
-	// X holds all feature.Channels channels [C,H,W] and S all
-	// feature.Scalars scalars, whatever prefix the model uses.
+	// ModelB reports that model B ran; model A ran otherwise.
+	ModelB bool
+	// X holds all channels [C,H,W] and S all scalars of the layout of the
+	// model that ran, whatever prefix the model uses: feature.LayoutA
+	// (feature.Channels and feature.Scalars) for model A, feature.LayoutB
+	// for model B.
 	X, S []float32
 	// Mask is Lost or Reach, [H,W].
 	Mask []bool

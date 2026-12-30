@@ -5,8 +5,10 @@
 // Usage:
 //
 //	m2vcrun -i trim.ts -o pred.npz [-weights model-a.m2vcnn] [-parallelism 1]
+//	        [-frames - [-frame-weights model-b.m2vcnn] [-min-paired 0.9]]
 //	        [-pid 0x111] [-level 1] [-tmp dir]
 //	        [-dump-features N | -dump-pts LIST] [-dump-o features.npz]
+//	        [-dump-model A|B]
 //
 // The stream is read exactly as m2vcdata reads it (training/internal/extract
 // with internal/es): every picture that m2vcdata passes to its tracker is
@@ -22,11 +24,34 @@
 //   - pts int64 [N], decode_index int32 [N], displayed bool [N] and
 //     coding_type uint8 [N], as in the archive of m2vcdata;
 //   - visible float16 [N, height, width]: Result.Visible;
-//   - meta: JSON with the threshold of the model (threshold), its header
+//   - model uint8 [N]: Result.Model, 0 where model A produced visible and
+//     1 where model B did;
+//   - meta: JSON with the threshold of model A (threshold), its header
 //     without the tensors (model), the weights file and its SHA-256 digest,
-//     the parallelism, timings, the counts of the reading and the versions.
+//     the same for model B with -frames (threshold_b, model_b,
+//     frame_weights, frame_weights_sha256), the parallelism, timings, the
+//     counts of the reading and of the frames, and the versions.
 //
-// Without -weights, the weights embedded in the module are used.
+// Without -weights, the weights of model A embedded in the module are used.
+//
+// With -frames, the decoded frames of the stream are read from a stream of
+// the protocol M2VCFRM1 of training/internal/frames ("-" for stdin), in the
+// output order of the decoder, as m2vcdata -frames reads them, and every
+// picture goes to EstimateFrame or SkipFrame with its frame: model B runs
+// where it can. The frames are paired with the pictures as m2vcdata pairs
+// them (frames.Pairer, with no frame for a picture whose time stamp is
+// ambiguous), and as a check, model B must have run for exactly the
+// written pictures for which m2vcdata would have computed the pixel
+// features from the same frames (displayed, with the frames of the picture
+// and of both reference pictures in front of it), or m2vcrun fails. Model
+// B comes from -frame-weights, or else from the module, which must embed
+// it then. -frame-weights needs -weights: model A runs where model B does
+// not and, with a recurrent model B, gives the values it propagates, so a
+// model B of a fold goes with the model A of that fold, not with the
+// embedded one, which was trained on all recordings. If fewer than
+// -min-paired of the pictures whose frames were asked for got one, m2vcrun
+// fails: the frames do not belong to the input, or their stream ended
+// early (frames.Counts.Check).
 //
 // -dump-features N writes, for the first N pictures that run the network,
 // and -dump-pts LIST for the pictures with the given presentation time
@@ -36,6 +61,11 @@
 // channels of the feature package; the model uses the first ones), s float32
 // [M, Scalars], mask bool [M, height, width], p float32 [M, height, width],
 // pts int64 [M], decode_index int32 [M], coding_type uint8 [M] and meta.
+// Only the pictures for which the model of -dump-model ran are dumped: A
+// by default, and B with -frames. For model B, x and s hold all channels
+// and scalars of its input (feature.LayoutB: 35 and 21) and meta.channels
+// and meta.scalars name them; a chosen picture that the other model
+// estimated is counted in meta.other_model.
 // With a recurrent model, x holds the values propagated from the Estimator's
 // own estimates. Pictures are chosen by their PTS as m2vcfeat -pts chooses
 // them, so a PTS that several pictures share (an ambiguous one) dumps each
@@ -68,13 +98,16 @@ import (
 	"github.com/aethiopicuschan/m2vconceal/internal/feature"
 	"github.com/aethiopicuschan/m2vconceal/internal/inspect"
 	"github.com/aethiopicuschan/m2vconceal/internal/nn"
+	"github.com/aethiopicuschan/m2vconceal/internal/pixel"
 	"github.com/aethiopicuschan/m2vconceal/internal/weights"
 	"github.com/aethiopicuschan/m2vconceal/training/internal/extract"
+	"github.com/aethiopicuschan/m2vconceal/training/internal/frames"
 	"github.com/aethiopicuschan/m2vconceal/training/internal/npz"
 )
 
 // Schema is the version of the layout of the archive, written to meta.
-const Schema = 1
+// Version 2 adds the array model and the meta of model B.
+const Schema = 2
 
 // Modules whose versions go into the meta JSON.
 const (
@@ -88,7 +121,7 @@ const (
 var ErrMismatch = errors.New("m2vcrun: the Estimator disagrees with m2vcdata")
 
 func main() {
-	if err := run(os.Args[1:], os.Stderr); err != nil {
+	if err := run(os.Args[1:], os.Stdin, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "m2vcrun:", err)
 		os.Exit(1)
 	}
@@ -98,8 +131,18 @@ func main() {
 type config struct {
 	// input and output are the paths of the stream and of the archive.
 	input, output string
-	// weights is the path of the weights file, empty for the embedded one.
+	// weights is the path of the weights file of model A, empty for the
+	// embedded one.
 	weights string
+	// frames is the path of the stream of frames, "-" for stdin, empty for
+	// none; frameWeights is the path of the weights file of model B, empty
+	// for the embedded one.
+	frames, frameWeights string
+	// stdin is the standard input, for -frames -.
+	stdin io.Reader
+	// minPaired is the least fraction of the pictures asked for that must
+	// get a frame (frames.Counts.Check).
+	minPaired float64
 	// parallelism is that of the Estimator.
 	parallelism int
 	// pid selects the video stream, negative for the first one.
@@ -113,16 +156,24 @@ type config struct {
 	dumpCount  int
 	dumpPTS    map[int64]bool
 	dumpOutput string
+	// dumpB reports that the inputs of model B are dumped, those of model
+	// A otherwise.
+	dumpB bool
 }
 
-// run parses the arguments and runs the Estimator.
-func run(args []string, log io.Writer) (err error) {
+// run parses the arguments and runs the Estimator, reading frames from
+// stdin with -frames -.
+func run(args []string, stdin io.Reader, log io.Writer) (err error) {
 	flags := flag.NewFlagSet("m2vcrun", flag.ContinueOnError)
 	flags.SetOutput(log)
-	var c config
+	c := config{stdin: stdin}
 	flags.StringVar(&c.input, "i", "", "input transport stream (required)")
 	flags.StringVar(&c.output, "o", "", "output .npz archive (required)")
-	flags.StringVar(&c.weights, "weights", "", "weights file of the model (default: the embedded one)")
+	flags.StringVar(&c.weights, "weights", "", "weights file of model A (default: the embedded one)")
+	flags.StringVar(&c.frames, "frames", "", `stream of decoded frames (protocol M2VCFRM1) to run model B with, "-" for stdin`)
+	flags.StringVar(&c.frameWeights, "frame-weights", "", "weights file of model B, with -frames (default: the embedded one)")
+	flags.Float64Var(&c.minPaired, "min-paired", frames.DefaultMinPaired, "least fraction of the pictures asked for that must get a frame, with -frames, 0 for any")
+	dumpModel := flags.String("dump-model", "", "model whose inputs are dumped, A or B (default: B with -frames, A otherwise)")
 	flags.IntVar(&c.parallelism, "parallelism", 1, "number of row bands the network runs in parallel")
 	pid := flags.String("pid", "", "PID of the video stream, such as 0x111 (default: the first MPEG-2 video stream)")
 	flags.IntVar(&c.level, "level", 1, "Deflate compression level, 1 (fastest) to 9")
@@ -143,6 +194,14 @@ func run(args []string, log io.Writer) (err error) {
 		err = errors.New("-dump-o goes with -dump-features or -dump-pts")
 	case c.parallelism < 1:
 		err = errors.New("-parallelism must be at least 1")
+	case c.frameWeights != "" && c.frames == "":
+		err = errors.New("-frame-weights goes with -frames")
+	case c.frameWeights != "" && c.weights == "":
+		err = errors.New("-frame-weights needs -weights: the model A of the same fold, not the embedded one")
+	case *dumpModel != "" && *dumpModel != "A" && *dumpModel != "B" || *dumpModel != "" && !dumping:
+		err = errors.New("-dump-model is A or B, and goes with -dump-features or -dump-pts")
+	case *dumpModel == "B" && c.frames == "":
+		err = errors.New("-dump-model B needs -frames")
 	}
 	if err != nil {
 		flags.Usage()
@@ -154,6 +213,7 @@ func run(args []string, log io.Writer) (err error) {
 	if c.dumpPTS, err = parseList(*dumpPTS); err != nil {
 		return
 	}
+	c.dumpB = *dumpModel == "B" || *dumpModel == "" && c.frames != ""
 	if c.tmp == "" {
 		c.tmp = filepath.Dir(c.output)
 	}
@@ -165,9 +225,14 @@ func run(args []string, log io.Writer) (err error) {
 	fmt.Fprintf(log, "m2vcrun: %d pictures written of %d estimated (%d ran the network, %d skipped) in %.1f s; Estimate %.1f s, %.3f ms per picture; parallelism %d\n",
 		len(s.pts), s.estimated, s.network, s.skipped, time.Since(start).Seconds(), s.estimateTime.Seconds(),
 		1e3*s.estimateTime.Seconds()/float64(max(s.estimated, 1)), c.parallelism)
+	if s.pairer != nil {
+		fc := s.frameCounts
+		fmt.Fprintf(log, "m2vcrun: model B for %d written pictures (%d ran its network); %d frames read (%d without PTS), %d paired, %d dropped, %d left, at most %d buffered\n",
+			s.modelB, s.networkB, fc.Read, fc.NoPTS, fc.Paired, fc.Dropped, fc.Left, fc.MaxBuffered)
+	}
 	if s.dump != nil {
-		fmt.Fprintf(log, "m2vcrun: %d pictures dumped, %d chosen time stamps not found, %d chosen pictures of another size\n",
-			len(s.dump.ptsList), len(s.dump.missing()), s.dump.otherSize)
+		fmt.Fprintf(log, "m2vcrun: %d pictures dumped, %d chosen time stamps not found, %d chosen pictures of another size, %d of the other model\n",
+			len(s.dump.ptsList), len(s.dump.missing()), s.dump.otherSize, s.dump.otherModel)
 	}
 	return
 }
@@ -176,11 +241,27 @@ func run(args []string, log io.Writer) (err error) {
 type session struct {
 	// config holds the arguments.
 	config config
-	// estimator estimates the pictures; header is the header of its weights
-	// and digest the SHA-256 digest of the weights file.
-	estimator *m2vconceal.Estimator
-	header    nn.Header
-	digest    string
+	// estimator estimates the pictures; header is the header of the
+	// weights of model A and digest the SHA-256 digest of the weights file,
+	// empty for the embedded one; headerB and digestB are those of model
+	// B, with -frames.
+	estimator       *m2vconceal.Estimator
+	header, headerB nn.Header
+	digest, digestB string
+	// pairer pairs the decoded frames with the pictures, nil without
+	// -frames; frameCounts are its counts once done.
+	pairer      *frames.Pairer
+	frameCounts frames.Counts
+	// ambiguous holds the decode indices of the pictures whose time stamp
+	// is ambiguous, which get no frame.
+	ambiguous map[int]bool
+	// served is the frame of the picture last passed to the Estimator,
+	// which extract.Run asks for next (Frame), and servedPTS its time
+	// stamp, -1 if extract.Run may not ask for one.
+	served    *pixel.Frame
+	servedPTS int64
+	// frame is the frame passed to the Estimator.
+	frame m2vconceal.Frame
 	// slices is a buffer of the slices of a picture.
 	slices []m2vconceal.Slice
 	// result is the result of the picture last estimated and index its
@@ -190,9 +271,12 @@ type session struct {
 	// current is the picture being estimated, for the inspection.
 	current *extract.Source
 	// estimated, network and skipped count the calls of Estimate, the
-	// pictures that ran the network, and the calls of Skip;
-	// estimateTime is the time spent in Estimate.
+	// pictures that ran the network, and the calls of Skip; networkB
+	// counts those of the network of model B, and modelB the written
+	// pictures that model B estimated. estimateTime is the time spent in
+	// Estimate.
 	estimated, network, skipped int
+	networkB, modelB            int
 	estimateTime                time.Duration
 	// visible holds the rows of visible; pts, decodeIndex, displayed and
 	// types the other columns.
@@ -201,6 +285,7 @@ type session struct {
 	decodeIndex []int32
 	displayed   []bool
 	types       []uint8
+	models      []uint8
 	// width and height are the size of the written pictures.
 	width, height int
 	// halves is a buffer of a row of visible.
@@ -211,7 +296,7 @@ type session struct {
 
 // estimate reads the stream and writes the archives.
 func estimate(c config) (s *session, err error) {
-	s = &session{config: c, index: -1}
+	s = &session{config: c, index: -1, servedPTS: -1}
 	// Streams may be removed more than once; the archives remove those
 	// they hold.
 	defer func() {
@@ -226,7 +311,11 @@ func estimate(c config) (s *session, err error) {
 		return
 	}
 	if c.dumpOutput != "" {
-		s.dump = &dumper{count: c.dumpCount, pts: c.dumpPTS, dir: c.tmp, found: map[int64]bool{}}
+		layout, header := feature.LayoutA, s.header
+		if c.dumpB {
+			layout, header = feature.LayoutB, s.headerB
+		}
+		s.dump = &dumper{count: c.dumpCount, pts: c.dumpPTS, dir: c.tmp, found: map[int64]bool{}, modelB: c.dumpB, layout: layout, header: header}
 	}
 	inspect.Attach(s.estimator, s.inspect)
 	in, err := os.Open(c.input)
@@ -236,9 +325,38 @@ func estimate(c config) (s *session, err error) {
 	defer func() {
 		err = errors.Join(err, in.Close())
 	}()
-	counts, err := extract.Run(bufio.NewReaderSize(in, 1<<20), nil, extract.Options{PID: c.pid, Source: s.source, Visit: s.visit})
+	options := extract.Options{PID: c.pid, Source: s.source, Visit: s.visit}
+	if c.frames != "" {
+		var r io.Reader
+		if r, err = c.openFrames(); err != nil {
+			return
+		}
+		if closer, ok := r.(io.Closer); ok {
+			defer func() {
+				err = errors.Join(err, closer.Close())
+			}()
+		}
+		s.pairer = frames.NewPairer(r, frames.Options{})
+		// extract.Run follows the frames as m2vcdata does, from those that
+		// the session hands the Estimator, for the check in visit.
+		options.Frames = s
+		if err = options.PrepareValues(in); err != nil {
+			return
+		}
+		s.ambiguous = options.Ambiguous
+	}
+	counts, err := extract.Run(bufio.NewReaderSize(in, 1<<20), nil, options)
 	if err != nil {
 		return
+	}
+	if s.pairer != nil {
+		if err = s.pairer.Drain(); err != nil {
+			return
+		}
+		s.frameCounts = s.pairer.Counts()
+		if err = s.frameCounts.Check(c.minPaired); err != nil {
+			return
+		}
 	}
 	if len(s.pts) == 0 {
 		err = errors.New("no picture was written")
@@ -253,45 +371,124 @@ func estimate(c config) (s *session, err error) {
 	}
 	if s.dump != nil {
 		err = writeArchive(c.dumpOutput, c.level, func(z *npz.Writer) (err error) {
-			err = s.dump.write(z, s, meta)
+			err = s.dump.write(z, meta)
 			return
 		})
 	}
 	return
 }
 
-// open creates the Estimator from the weights file, or the embedded weights.
+// openFrames opens the stream of frames: stdin for "-", else the file,
+// which the caller closes.
+func (c config) openFrames() (r io.Reader, err error) {
+	if c.frames == "-" {
+		r = c.stdin
+		return
+	}
+	r, err = os.Open(c.frames)
+	return
+}
+
+// open creates the Estimator from the weights files, or the embedded
+// weights. With -frames, it needs model B.
 func (s *session) open() (err error) {
-	var data []byte
-	var w *nn.Weights
-	if s.config.weights == "" {
-		if w, err = weights.Embedded(); err != nil {
+	options := []m2vconceal.Option{m2vconceal.WithParallelism(s.config.parallelism)}
+	var option m2vconceal.Option
+	if s.header, s.digest, option, err = weightsOf(s.config.weights, weights.Embedded, m2vconceal.WithWeights); err != nil {
+		return
+	}
+	options = append(options, option)
+	if s.config.frames != "" {
+		if s.headerB, s.digestB, option, err = weightsOf(s.config.frameWeights, weights.EmbeddedB, m2vconceal.WithFrameWeights); err != nil {
+			err = errors.Join(err, errors.New("-frames needs model B: -frame-weights, or weights embedded in the module"))
 			return
 		}
-		s.estimator, err = m2vconceal.New(m2vconceal.WithParallelism(s.config.parallelism))
+		options = append(options, option)
+	}
+	if s.estimator, err = m2vconceal.New(options...); err != nil {
+		return
+	}
+	if s.config.frames != "" && !s.estimator.TakesFrames() {
+		// The embedded model B is not the one whose header was read.
+		err = errors.New("the Estimator has no model B")
+	}
+	return
+}
+
+// weightsOf reads the weights file at path, or takes the embedded weights
+// if path is empty, and returns their header without the tensors, the
+// SHA-256 digest of the file (empty for the embedded weights) and the
+// option that gives them to New, made with with.
+func weightsOf(path string, embedded func() (w *nn.Weights, err error), with func(r io.Reader) (o m2vconceal.Option)) (h nn.Header, digest string, o m2vconceal.Option, err error) {
+	var w *nn.Weights
+	if path == "" {
+		if w, err = embedded(); err != nil {
+			return
+		}
+		// New takes the embedded weights itself.
+		o = with(nil)
 	} else {
-		if data, err = os.ReadFile(s.config.weights); err != nil {
+		var data []byte
+		if data, err = os.ReadFile(path); err != nil {
 			return
 		}
 		if w, err = nn.Parse(data); err != nil {
 			return
 		}
 		sum := sha256.Sum256(data)
-		s.digest = hex.EncodeToString(sum[:])
-		s.estimator, err = m2vconceal.New(m2vconceal.WithWeights(bytes.NewReader(data)), m2vconceal.WithParallelism(s.config.parallelism))
+		digest = hex.EncodeToString(sum[:])
+		o = with(bytes.NewReader(data))
 	}
-	if err != nil {
-		return
-	}
-	s.header = w.Header
-	s.header.Tensors = nil
+	h = w.Header
+	h.Tensors = nil
 	return
 }
 
-// source is Options.Source: it passes the picture to the Estimator.
+// frameOf returns the frame of a picture from the pairer, nil without
+// -frames, for a picture without a time stamp, or for one whose time stamp
+// is ambiguous. It asks the pairer for the frame of every picture with a
+// time stamp, so that extract.Run can ask for it next (Frame).
+func (s *session) frameOf(src *extract.Source) (f *m2vconceal.Frame, err error) {
+	s.served, s.servedPTS = nil, -1
+	if s.pairer == nil || src.PTS < 0 {
+		return
+	}
+	p, err := s.pairer.Frame(src.PTS)
+	if err != nil {
+		return
+	}
+	s.served, s.servedPTS = p, src.PTS
+	if p == nil || s.ambiguous[src.DecodeIndex] {
+		return
+	}
+	s.frame = m2vconceal.Frame{Width: p.Width, Height: p.Height, Y: p.Y, Cb: p.Cb, Cr: p.Cr, YStride: p.YStride, CStride: p.CStride}
+	f = &s.frame
+	return
+}
+
+// Frame is the extract.FrameSource of extract.Run: it returns the frame
+// that the pairer gave the picture last passed to the Estimator, which
+// extract.Run asks for right after the session's source, if at all. Every
+// call must ask for the time stamp of that picture.
+func (s *session) Frame(pts int64) (f *pixel.Frame, err error) {
+	if pts != s.servedPTS {
+		err = errors.Join(ErrMismatch, fmt.Errorf("m2vcdata asks for the frame of PTS %d, but the Estimator got that of PTS %d", pts, s.servedPTS))
+		return
+	}
+	f = s.served
+	s.served, s.servedPTS = nil, -1
+	return
+}
+
+// source is Options.Source: it passes the picture to the Estimator, with
+// its frame if there is one.
 func (s *session) source(src *extract.Source) (err error) {
+	f, err := s.frameOf(src)
+	if err != nil {
+		return
+	}
 	if src.Skip {
-		s.estimator.Skip(src.PTS, src.DTS, m2vconceal.Anchor(src.Anchor))
+		s.estimator.SkipFrame(src.PTS, src.DTS, m2vconceal.Anchor(src.Anchor), f)
 		s.skipped++
 		return
 	}
@@ -313,7 +510,7 @@ func (s *session) source(src *extract.Source) (err error) {
 	}
 	s.current = src
 	start := time.Now()
-	s.result, err = s.estimator.Estimate(&p)
+	s.result, err = s.estimator.EstimateFrame(&p, f)
 	s.estimateTime += time.Since(start)
 	s.current = nil
 	clear(s.slices)
@@ -329,13 +526,17 @@ func (s *session) source(src *extract.Source) (err error) {
 // inspect is the inspect.Func of the Estimator.
 func (s *session) inspect(in *inspect.Input) {
 	s.network++
+	if in.ModelB {
+		s.networkB++
+	}
 	if s.dump != nil && s.current != nil {
 		s.dump.err = errors.Join(s.dump.err, s.dump.add(s.current, in))
 	}
 }
 
 // visit is Options.Visit: it checks the result of the picture against the
-// tracking of m2vcdata and writes it.
+// tracking of m2vcdata, and with frames whether model B ran where m2vcdata
+// would compute the pixel features, and writes it.
 func (s *session) visit(p *extract.Picture) (err error) {
 	r := &s.result
 	if s.index != p.DecodeIndex {
@@ -350,6 +551,8 @@ func (s *session) visit(p *extract.Picture) (err error) {
 		err = fmt.Errorf("picture %d: lost macroblocks differ", p.DecodeIndex)
 	case !equal(r.Reach.Values, o.Reach):
 		err = fmt.Errorf("picture %d: reach differs", p.DecodeIndex)
+	case (r.Model == m2vconceal.ModelB) != (s.pairer != nil && o.Displayed && pixel.Ready(p.Frame, p.Anchors[0], p.Anchors[1], p.Grid.Width, p.Grid.Height)):
+		err = fmt.Errorf("picture %d: model %v, but m2vcdata has frames for model B: %v", p.DecodeIndex, r.Model, r.Model == m2vconceal.ModelA)
 	}
 	if err != nil {
 		err = errors.Join(ErrMismatch, err)
@@ -372,6 +575,10 @@ func (s *session) visit(p *extract.Picture) (err error) {
 	s.decodeIndex = append(s.decodeIndex, int32(p.DecodeIndex))
 	s.displayed = append(s.displayed, r.Displayed)
 	s.types = append(s.types, uint8(r.CodingType))
+	s.models = append(s.models, uint8(r.Model))
+	if r.Model == m2vconceal.ModelB {
+		s.modelB++
+	}
 	return
 }
 
@@ -403,11 +610,31 @@ func (s *session) meta(counts extract.Counts) (m map[string]any) {
 	m["threshold"] = s.header.Threshold
 	m["model"] = s.header
 	m["recurrent"] = s.header.Channels == feature.Channels
+	// estimator_recurrent is whether the Estimator carried its estimates
+	// on (model A or model B, also an embedded B without -frames): the
+	// value channel and scalar of a dump hold them then.
+	m["estimator_recurrent"] = s.estimator.Recurrent()
 	m["feature_schema"] = feature.Schema
+	if s.pairer != nil {
+		frameWeights := s.config.frameWeights
+		if frameWeights == "" {
+			frameWeights = "embedded"
+		}
+		m["frames"] = s.config.frames
+		m["frame_weights"] = frameWeights
+		m["frame_weights_sha256"] = s.digestB
+		m["threshold_b"] = s.headerB.Threshold
+		m["model_b"] = s.headerB
+		m["recurrent_b"] = s.headerB.Channels == feature.LayoutB.Channels
+		m["feature_schema_b"] = feature.SchemaB
+		m["pixel_schema"] = pixel.Schema
+		m["frame_counts"] = s.frameCounts
+	}
 	m["parallelism"] = s.config.parallelism
 	m["width"], m["height"] = s.width, s.height
 	m["counts"] = counts
-	m["pictures"] = map[string]int{"written": len(s.pts), "estimated": s.estimated, "network": s.network, "skipped": s.skipped}
+	m["pictures"] = map[string]int{"written": len(s.pts), "estimated": s.estimated, "network": s.network, "skipped": s.skipped,
+		"model_b": s.modelB, "network_b": s.networkB}
 	m["timings"] = map[string]float64{
 		"estimate_s":     s.estimateTime.Seconds(),
 		"ms_per_picture": 1e3 * s.estimateTime.Seconds() / float64(max(s.estimated, 1)),
@@ -429,6 +656,9 @@ func (s *session) write(z *npz.Writer, meta map[string]any) (err error) {
 		return
 	}
 	if err = npz.AddValues(z, "coding_type", []int{n}, s.types); err != nil {
+		return
+	}
+	if err = npz.AddValues(z, "model", []int{n}, s.models); err != nil {
 		return
 	}
 	if err = z.AddStream("visible", s.visible); err != nil {
@@ -485,6 +715,12 @@ func writeArchive(output string, level int, fill func(z *npz.Writer) (err error)
 
 // dumper collects the network inputs of the chosen pictures.
 type dumper struct {
+	// modelB reports that the inputs of model B are dumped, those of model
+	// A otherwise; layout is the layout of the inputs of that model and
+	// header the header of its weights.
+	modelB bool
+	layout feature.Layout
+	header nn.Header
 	// count is the number of pictures to dump if pts is nil.
 	count int
 	// pts holds the chosen presentation time stamps; found those dumped.
@@ -499,8 +735,9 @@ type dumper struct {
 	ptsList     []int64
 	decodeIndex []int32
 	types       []uint8
-	// otherSize counts the chosen pictures not dumped for their size.
-	otherSize int
+	// otherSize counts the chosen pictures not dumped for their size, and
+	// otherModel those not dumped since the other model estimated them.
+	otherSize, otherModel int
 	// err is the first error of add.
 	err error
 }
@@ -514,14 +751,18 @@ func (d *dumper) add(src *extract.Source, in *inspect.Input) (err error) {
 	if !chosen {
 		return
 	}
+	if in.ModelB != d.modelB {
+		d.otherModel++
+		return
+	}
 	if d.streams == nil {
 		d.width, d.height = in.Width, in.Height
 		for _, a := range []struct {
 			dtype npz.DType
 			inner []int
 		}{
-			{npz.F4, []int{feature.Channels, in.Height, in.Width}},
-			{npz.F4, []int{feature.Scalars}},
+			{npz.F4, []int{d.layout.Channels, in.Height, in.Width}},
+			{npz.F4, []int{d.layout.Scalars}},
 			{npz.B1, []int{in.Height, in.Width}},
 			{npz.F4, []int{in.Height, in.Width}},
 		} {
@@ -561,7 +802,7 @@ func (d *dumper) missing() (out []int64) {
 }
 
 // write writes the archive of the dumped inputs.
-func (d *dumper) write(z *npz.Writer, s *session, meta map[string]any) (err error) {
+func (d *dumper) write(z *npz.Writer, meta map[string]any) (err error) {
 	if err = d.err; err != nil {
 		return
 	}
@@ -588,11 +829,17 @@ func (d *dumper) write(z *npz.Writer, s *session, meta map[string]any) (err erro
 	maps.Copy(m, meta)
 	m["tool"] = "m2vcrun -dump"
 	m["width"], m["height"] = d.width, d.height
-	m["channels"] = feature.ChannelNames
-	m["scalars"] = feature.ScalarNames
-	m["model_channels"], m["model_scalars"] = s.header.Channels, s.header.Scalars
+	m["dump_model"] = m2vconceal.ModelA.String()
+	if d.modelB {
+		m["dump_model"] = m2vconceal.ModelB.String()
+	}
+	m["feature_schema"] = d.layout.Schema
+	m["channels"] = d.layout.ChannelNames()
+	m["scalars"] = d.layout.ScalarNames()
+	m["model_channels"], m["model_scalars"] = d.header.Channels, d.header.Scalars
 	m["missing"] = d.missing()
 	m["other_size"] = d.otherSize
+	m["other_model"] = d.otherModel
 	err = addMeta(z, m)
 	return
 }

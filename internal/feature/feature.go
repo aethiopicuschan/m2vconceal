@@ -16,6 +16,11 @@
 // state.Tracker, passes every picture that it passes to Tracker.Step to
 // Auto.Score first, in decode order, and resets both together. Pictures
 // passed to Tracker.Skip are not scored, as m2vcdata does not score them.
+//
+// The input of a model is laid out by a Layout: LayoutA is schema 1 as
+// Compute writes it; LayoutB (feature schema 2, model B) inserts the pixel
+// features of internal/pixel before the recurrent tail (Layout.Assemble).
+// Schema 1 itself does not change.
 package feature
 
 import (

@@ -36,8 +36,11 @@ heaviest events) are therefore not represented.
   ``--b3-threshold``;
 * ``NAME=pattern[:key][@threshold]``: a model scores npz, joined to the
   clip's bits rows by PTS and decode index (a missing picture is an
-  error), p > threshold (threshold from the npz meta "threshold" when
-  absent; without either the run fails).
+  error), p > threshold. Without @threshold the threshold comes from the
+  npz meta, per picture that of the model that produced it: an npz of
+  ``m2vcrun -frames`` has a ``model`` column and the operating points of
+  model A ("threshold") and model B ("threshold_b"), as in viz.py and
+  evaluate.py; without a meta threshold the run fails.
 
 Bits maps and b3_picture are read from the clip pictures' used bits rows
 (PTS are unique among used pictures).
@@ -89,10 +92,10 @@ from . import common, registry, viz  # noqa: E402
 from .evaluate import (  # noqa: E402
     BROKEN_K,
     DEFAULT_THRESHOLD,
+    MODEL_B,
     NpzReader,
     join_pictures,
     load_excluded,
-    npz_meta_threshold,
     parse_score_spec,
 )
 
@@ -325,14 +328,35 @@ def clip_masks(clip: dict[str, Any], specs: list[MaskSpec], data: Path, opts: ar
             out["info"][m.name] = {"target": m.target, "threshold": threshold, "pictures_chosen": int((pick & s_mask.any(axis=(1, 2))).sum())}
         else:
             path = Path(m.pattern.format(rec=rec, k=k, data=data)).expanduser()
-            threshold = m.threshold if m.threshold is not None else npz_meta_threshold(path)
-            if threshold is None:
-                raise SystemExit(f"{m.name}: {path} has no meta threshold; give @threshold")
-            srows = viz.model_rows(path, rdir / "bits.npz", rows)
-            maps = viz._read_rows(path, (m.key,), list(srows.values()))
-            out["masks"][m.name] = np.stack([maps[srows[p]][m.key].astype(np.float32) > threshold for p in want])
-            out["info"][m.name] = {"path": str(path), "key": m.key, "threshold": threshold}
+            out["masks"][m.name], out["info"][m.name] = model_mask(m, path, rdir / "bits.npz", rows, want)
     return out
+
+
+def model_mask(m: MaskSpec, path: Path, bits_path: Path, rows: dict[int, int],
+               want: list[int]) -> tuple[np.ndarray, dict[str, Any]]:
+    """model_mask returns the MB mask p > threshold of a model scores npz for the wanted pictures, and its info.
+
+    The threshold is that of @threshold, else per picture that of the model
+    that produced it from the npz meta (viz._score_maps: threshold for
+    model A, threshold_b for model B where the npz has a model column).
+    """
+    maps = viz._score_maps(path, m.key, bits_path, rows, allow_missing=False)
+    thresholds = [m.threshold if m.threshold is not None else maps[p].threshold for p in want]
+    if any(t is None for t in thresholds):
+        raise SystemExit(f"{m.name}: {path} has no meta threshold; give @threshold")
+    mask = np.stack([maps[p].values.astype(np.float32) > t for p, t in zip(want, thresholds)])
+    info: dict[str, Any] = {"path": str(path), "key": m.key}
+    by_model: dict[int, float] = {}
+    counts: dict[int, int] = {}
+    for p, t in zip(want, thresholds):
+        model = maps[p].model if maps[p].model is not None else 0
+        by_model.setdefault(model, float(t))
+        counts[model] = counts.get(model, 0) + 1
+    info["threshold"] = by_model.get(0, next(iter(by_model.values())))
+    if MODEL_B in counts:
+        info["threshold_b"] = by_model[MODEL_B]
+        info["pictures_b"] = counts[MODEL_B]
+    return mask, info
 
 
 # --- ProPainter ----------------------------------------------------------------------------
@@ -675,6 +699,8 @@ def _method_note(m: dict[str, Any]) -> str:
     parts = []
     if "target" in m:
         parts.append(f"target {m['target']}, picture threshold {m['threshold']:.3f}")
+    elif "path" in m and "threshold_b" in m:
+        parts.append(f"p > {m['threshold']:g} (model A), > {m['threshold_b']:g} (model B, {m['pictures_b']} pictures)")
     elif "path" in m:
         parts.append(f"p > {m['threshold']:g}")
     if "same_mask_as" in m:
@@ -747,6 +773,38 @@ def selftest() -> None:
     assert _method_note({"target": "share_5pct", "threshold": 0.4744, "same_mask_as": "B1"}) == (
         "target share_5pct, picture threshold 0.474; same mask as B1"
     )
+    # A model B scores npz of m2vcrun -frames: each picture at the threshold of the model that produced it.
+    import json
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as t:
+        d = Path(t)
+        pts = np.array([0, 3003, 6006], np.int64)
+        dec = np.array([0, 1, 2], np.int32)
+        bits = d / "bits.npz"
+        np.savez(bits, pts=pts, decode_index=dec)
+        vis = np.full((3, 1, 2), 0.5, np.float16)
+        meta = np.frombuffer(json.dumps({"threshold": 0.3, "threshold_b": 0.6}).encode(), np.uint8)
+        np.savez(d / "b.npz", pts=pts, decode_index=dec, visible=vis, model=np.array([0, 1, 1], np.uint8), meta=meta)
+        rows = {int(p): i for i, p in enumerate(pts)}
+        mb, info = model_mask(parse_mask(f"B={d}/b.npz"), d / "b.npz", bits, rows, [0, 3003, 6006])
+        assert mb[:, 0, 0].tolist() == [True, False, False], mb
+        assert info == {"path": str(d / "b.npz"), "key": "visible", "threshold": 0.3, "threshold_b": 0.6,
+                        "pictures_b": 2}, info
+        assert _method_note(info) == "p > 0.3 (model A), > 0.6 (model B, 2 pictures)"
+        # @threshold fixes one threshold; a file without a model column has the meta threshold only.
+        mb, info = model_mask(parse_mask(f"B={d}/b.npz@0.4"), d / "b.npz", bits, rows, [0, 3003])
+        assert mb[:, 0, 0].tolist() == [True, True] and info["threshold"] == 0.4 and info["threshold_b"] == 0.4
+        np.savez(d / "a.npz", pts=pts, decode_index=dec, visible=vis, meta=meta)
+        mb, info = model_mask(parse_mask(f"A={d}/a.npz"), d / "a.npz", bits, rows, [3003])
+        assert mb[:, 0, 0].tolist() == [True] and info == {"path": str(d / "a.npz"), "key": "visible", "threshold": 0.3}
+        np.savez(d / "n.npz", pts=pts, decode_index=dec, visible=vis)
+        try:
+            model_mask(parse_mask(f"N={d}/n.npz"), d / "n.npz", bits, rows, [0])
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("scores without a threshold accepted")
     had_cv2 = "cv2" in sys.modules
     if not had_cv2:
         _cv2_stub()

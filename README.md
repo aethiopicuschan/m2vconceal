@@ -10,7 +10,7 @@ It does not restore lost data. It only predicts where the decoder's error concea
 
 ## Status
 
-Under development. The API is not stable and no trained model is published yet: until one is embedded, `New` returns `ErrNoModel` unless weights are given with `WithWeights`. The code contains the estimator with model A (bitstream only), the deterministic machinery (macroblock grids, reference tracking and damage propagation, baselines) and the tools that build training data and train the model.
+Under development. The API is not stable. The module embeds trained weights of model A (bitstream only, `internal/weights/data/model-a.m2vcnn`) and model B (bitstream and decoded frames, `internal/weights/data/model-b.m2vcnn`), so `New` needs no weights; `WithWeights` and `WithFrameWeights` replace them. The code contains the estimator with both models, the deterministic machinery (macroblock grids, reference tracking and damage propagation, baselines) and the tools that build training data and train the models.
 
 ## Usage
 
@@ -57,6 +57,31 @@ for _, pic := range picturesInDecodeOrder {
 - `Result.Visible` is the estimated probability, per macroblock, that it looks visibly broken after FFmpeg's concealment (mean absolute luminance difference from the undamaged stream above 8). It is 0 outside `Result.Reach`, the macroblocks the damage can reach at all; `Result.Lost` marks the macroblocks no intact slice covers. The maps are fresh for every picture.
 - `Estimate` leaves the estimator unchanged when it returns `ErrUnsupported` (field pictures, 4:2:2 and so on) or `ErrInvalidPicture`. Pass such pictures, and pictures whose picture header cannot be parsed, to `Skip` with `AnchorYes`, `AnchorNo` or `AnchorUnknown`, so that a reference picture of unknown content is tracked as broken. Do not pass pictures the decoder never decodes, such as those before the first sequence header or those lost entirely: the estimator notices a lost reference picture from the time stamps of the pictures after it. Call `Reset` once at a real discontinuity, before the first picture after it: after a splice, or after a part of the stream you do not pass because you cannot assess it. Start a new stream with a new `Estimator`, so that the leading B pictures of an open group of pictures at its start are treated as not displayed.
 - `WithParallelism(n)` runs the network in `n` row bands on worker goroutines. An `Estimator` is not safe for concurrent use; use one per stream.
+- `Result.Model` tells which model produced `Visible` and `Result.Threshold` its operating point; use `r.Visible.Mask(r.Threshold)` when you mix models. `Estimator.Threshold()` is that of model A.
+
+### With decoded frames (model B)
+
+If you also decode the stream with FFmpeg, pass each picture's decoded frame to `EstimateFrame` (and `SkipFrame` instead of `Skip`). Model B then looks at the frames of the picture and of its two reference pictures as well, for example the steps that concealment leaves at macroblock edges:
+
+```go
+e, err := m2vconceal.New() // model B from the module, or m2vconceal.WithFrameWeights(f)
+// ...
+if e.TakesFrames() {
+	// Pictures still go in decode order: hold each one back until the decoder
+	// has output its frame (pair them by PTS), about one anchor period.
+	r, err := e.EstimateFrame(picture, &m2vconceal.Frame{
+		Width: 1440, Height: 1080, // the visible size
+		Y: y, Cb: cb, Cr: cr, // 8-bit 4:2:0, both fields interleaved, as FFmpeg outputs it
+		YStride: yStride, CStride: cStride,
+	})
+	broken := r.Visible.Mask(r.Threshold) // r.Model is ModelA or ModelB
+	_, _ = broken, err
+}
+```
+
+- Model B runs for a displayed picture whose frame fits it and whose two reference pictures got frames too. Otherwise, with a nil frame, without model B weights, or after a reference picture passed to `Estimate`, `Skip` or `Reset`, the result is model A's, without an error. `Estimate` and `EstimateFrame` can be mixed.
+- The estimator copies the frames of reference pictures (about 7 MB at 1440x1080) and never keeps yours.
+- Model B learned FFmpeg's concealment (libavcodec MPEG-2, default error concealment); frames from other decoders are out of its training distribution.
 
 The package documentation describes in detail what to pass in each case, including how a repair tool such as tsfixer maps its assessment of a stream to `Picture`, `Skip` and `Reset`.
 
@@ -80,9 +105,9 @@ The estimator keeps the state of the two most recent reference pictures (I or P)
 ### Models
 
 - **Model A** uses the bitstream only. Its inputs are per-macroblock features (own loss, macroblock type and motion vectors, coded size, quantiser, damage propagated from the references) and per-picture scalars (picture type, fraction of lost rows, distance to the references, overall motion). A small fully convolutional network on the macroblock grid turns them into a map.
-- **Model B** additionally uses the decoded picture, for example discontinuities at macroblock borders and differences between the reference pictures, and refines the result of Model A.
+- **Model B** additionally uses the decoded frames of the picture and of its two reference pictures, for example steps at macroblock borders, texture, and differences between the picture and its reference pictures. It has the architecture of model A, takes model A's features plus these, and produces the result instead of model A wherever the frames are available (`EstimateFrame`); elsewhere model A's result is used.
 
-Both models are small. They are evaluated in pure Go without CGO, and their weights will be embedded in the module.
+Both models are small. They are evaluated in pure Go without CGO, and their weights are embedded in the module.
 
 ### Output
 

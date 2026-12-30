@@ -1,7 +1,7 @@
-"""Training of model A on the cache (cache.py, dataset.py), with inner validation and export.
+"""Training of models A and B on the cache (cache.py, dataset.py), with inner validation and export.
 
-One run trains one configuration (fold, width C, recurrence, epochs, lr,
-batch, seed) and writes everything to DATA/train/<run>/:
+One run trains one configuration (model kind, fold, width C, recurrence,
+epochs, lr, batch, seed) and writes everything to DATA/train/<run>/:
 
 - ``config.json``: the configuration;
 - ``env.json``: git state, source digests, versions, device;
@@ -40,6 +40,15 @@ the teacher-forced labels of bits.npz, value source ``label``) and ``pred``
 (prop_value from predictions of a previous non-recurrent model, value source
 ``--values NAME``; see predvalues.py for how to produce it).
 
+Model kind (``--model``): ``A`` (default; feature schema 1, everything as
+before) or ``B`` (feature schema 2: also the pixel features of the decoded
+frames from the cache, 34 channels and 20 scalars without recurrence, 35
+and 21 with it). A run of model B trains and validates only on the pictures
+where the estimator runs model B (b_ok; dataset.py), and its weights file
+says "model": "B". For model B, predvalues.py and goval.py run m2vcrun with
+the frames (-frames, -frame-weights) and the fold's model A for the
+pictures where model B cannot run (--a-weights; ``--go-a-weights`` here).
+
 The cosine schedule spans ``schedule_epochs`` (default: ``epochs``); every
 epoch's model is kept in ``epochs/epoch-<e>.pt``. Fold ``all`` with
 ``--no-holdout`` trains on every cached picture without validation; with
@@ -56,6 +65,7 @@ backward pass may vary), so expect close rather than identical results.
 Usage (from the training directory)::
 
     python -m m2vconceal_train.train run --fold <fold> --width 24 --epochs 30
+    python -m m2vconceal_train.train run --model B --fold <fold> --width 24
     python -m m2vconceal_train.train run --fold <fold> --recurrent label --width 24
     python -m m2vconceal_train.train run --fold <fold> --recurrent pred --values pred_<fold>
     python -m m2vconceal_train.train run --fold all --no-holdout --from-runs DATA/train/<run of each fold> ...
@@ -83,7 +93,7 @@ import torch
 import torch.nn.functional as F
 
 from . import cache, common, dataset, export, features, metrics, registry
-from .model import DEFAULT_DILATIONS, ModelA
+from .model import DEFAULT_DILATIONS, Model, ModelA, ModelB, make
 
 log = logging.getLogger("m2vconceal_train.train")
 
@@ -107,6 +117,8 @@ class Config:
 
     # fold is a fold of the registry or all (default: the registry's first fold).
     fold: str = field(default_factory=registry.default_fold)
+    # model is the model kind, A or B (features.MODELS); configurations written before model B are A.
+    model: str = features.MODEL_A
     # width is C.
     width: int = 24
     # dilations are the dilations of the residual blocks.
@@ -263,11 +275,15 @@ def summarize(hists: dict[str, np.ndarray]) -> dict[str, Any]:
 # --- training ---------------------------------------------------------------------
 
 
-def make_model(cfg: Config) -> ModelA:
-    """make_model returns a freshly initialised model for the configuration (seeded)."""
+def make_model(cfg: Config) -> Model:
+    """make_model returns a freshly initialised model of the configuration's kind (seeded).
+
+    Model A is initialised exactly as before model B existed (ModelA, the
+    same seed and sizes), so A runs reproduce.
+    """
     torch.manual_seed(cfg.seed)
-    c, s = features.sizes(cfg.recurrent != "none")
-    return ModelA(c, s, cfg.width, cfg.dilations)
+    c, s = features.sizes(cfg.recurrent != "none", cfg.model)
+    return make(cfg.model, c, s, cfg.width, cfg.dilations)
 
 
 def lr_lambda(warmup: int, total: int):
@@ -289,7 +305,7 @@ def loss_fn(z: torch.Tensor, y: torch.Tensor, mask: torch.Tensor, pos_weight: fl
     return F.binary_cross_entropy_with_logits(z[mask], y[mask].to(z.dtype), pos_weight=pw)
 
 
-def validate(model: ModelA, split: dataset.Split, cfg: Config, baselines: bool) -> tuple[dict[str, Any], dict]:
+def validate(model: Model, split: dataset.Split, cfg: Config, baselines: bool) -> tuple[dict[str, Any], dict]:
     """validate runs the model over the inner validation; returns the summary and the histograms."""
     model.eval()
     recurrent = cfg.recurrent != "none"
@@ -302,7 +318,7 @@ def validate(model: ModelA, split: dataset.Split, cfg: Config, baselines: bool) 
         for host in dataset.Batches(split, split.val, cfg.val_batch, shuffle=False, with_prop=recurrent,
                                     limit=cfg.val_limit, threads=cfg.threads):
             cols = dataset.to_device(host, cfg.device)
-            x, s, mask, y = dataset.inputs(cols, recurrent)
+            x, s, mask, y = dataset.inputs(cols, recurrent, cfg.model)
             p, z = model(x, s, mask)
             loss_sum += F.binary_cross_entropy_with_logits(z[mask], y[mask].float(), reduction="sum")
             n_s += mask.sum()
@@ -323,7 +339,7 @@ def validate(model: ModelA, split: dataset.Split, cfg: Config, baselines: bool) 
     return out, hists
 
 
-def train_epoch(model: ModelA, opt, sched, split: dataset.Split, cfg: Config, epoch: int) -> dict[str, Any]:
+def train_epoch(model: Model, opt, sched, split: dataset.Split, cfg: Config, epoch: int) -> dict[str, Any]:
     """train_epoch runs one epoch (or max_steps batches) and returns loss and throughput."""
     model.train()
     recurrent = cfg.recurrent != "none"
@@ -336,7 +352,7 @@ def train_epoch(model: ModelA, opt, sched, split: dataset.Split, cfg: Config, ep
     log_every = max(1, len(batches) // 20)
     for i, host in enumerate(batches):
         cols = dataset.to_device(host, cfg.device)
-        x, s, mask, y = dataset.inputs(cols, recurrent)
+        x, s, mask, y = dataset.inputs(cols, recurrent, cfg.model)
         _, z = model(x, s, mask)
         loss = loss_fn(z, y, mask, cfg.pos_weight)
         opt.zero_grad(set_to_none=True)
@@ -385,14 +401,19 @@ def data_description(d: dict[str, Any], cfg: Config) -> str:
     """
     holdout = (f"inner validation = last {cfg.val_fraction:.0%} of each recording (decode order), "
                f"{cfg.buffer}-picture buffer dropped" if cfg.holdout else "no holdout")
-    return export.data_text(len(d["recordings"]), export.network_count(d["recordings"]), registry.REALISATIONS,
+    text = export.data_text(len(d["recordings"]), export.network_count(d["recordings"]), registry.REALISATIONS,
                             d["train_pictures"], holdout, cfg.recurrent, cache.LABEL_THRESHOLD)
+    if cfg.model == features.MODEL_B:
+        text += ("; model B: also the pixel features of the frames decoded by FFmpeg (pinned decoder), "
+                 "trained only on pictures where model B runs")
+    return text
 
 
 def run_dir(cfg: Config, name: str | None) -> Path:
     """run_dir returns the directory of a run under DATA/train."""
     if name is None:
-        name = f"{cfg.fold}-c{cfg.width}-{cfg.recurrent}-s{cfg.seed}-{time.strftime('%Y%m%d-%H%M%S')}"
+        kind = "" if cfg.model == features.MODEL_A else f"{cfg.model}-"
+        name = f"{cfg.fold}-{kind}c{cfg.width}-{cfg.recurrent}-s{cfg.seed}-{time.strftime('%Y%m%d-%H%M%S')}"
     return common.data_dir() / "train" / name
 
 
@@ -420,7 +441,7 @@ def _clean(obj: Any) -> Any:
 
 
 # AGREE are the Config fields that the fold runs and the final run must share (besides the schedule).
-AGREE = ("width", "dilations", "recurrent", "lr", "weight_decay", "warmup_steps", "batch", "pos_weight",
+AGREE = ("model", "width", "dilations", "recurrent", "lr", "weight_decay", "warmup_steps", "batch", "pos_weight",
          "grad_clip", "max_steps")
 
 
@@ -499,7 +520,7 @@ def train(cfg: Config, name: str | None = None, resume: Path | None = None, out:
         raise RuntimeError("MPS is not available")
     if split is None:
         split = dataset.load_split(cfg.fold, cfg.value_source(), cfg.val_fraction, cfg.buffer, cfg.holdout,
-                                   recordings=cfg.recordings)
+                                   recordings=cfg.recordings, model=cfg.model)
     if resume is None:
         _json(out / "config.json", dataclasses.asdict(cfg))
         _json(out / "env.json", environment(cfg))
@@ -560,7 +581,7 @@ def train(cfg: Config, name: str | None = None, resume: Path | None = None, out:
     return out
 
 
-def export_run(out: Path, cfg: Config, data: dict[str, Any], model: ModelA, epoch: int, threshold: float,
+def export_run(out: Path, cfg: Config, data: dict[str, Any], model: Model, epoch: int, threshold: float,
                rule: str, validation: dict[str, Any], path: Path, **extra: Any) -> int:
     """export_run writes the weights file of a model of a run with its meta and checks that it loads back.
 
@@ -638,7 +659,7 @@ def finish(out: Path, cfg: Config, data: dict[str, Any], steps_per_epoch: int) -
 def bench(cfg: Config, steps: int, val_batches: int) -> dict[str, Any]:
     """bench measures training and validation throughput (pictures/s) and estimates the epoch time."""
     split = dataset.load_split(cfg.fold, cfg.value_source(), cfg.val_fraction, cfg.buffer, cfg.holdout,
-                               recordings=cfg.recordings)
+                               recordings=cfg.recordings, model=cfg.model)
     model = make_model(cfg).to(cfg.device)
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda(0, 10**6))
@@ -659,7 +680,7 @@ def revalidate(out: Path) -> dict[str, Any]:
     """revalidate recomputes the validation metrics of a run's best checkpoint and writes val.json."""
     cfg = Config(**json.loads((out / "config.json").read_text()))
     split = dataset.load_split(cfg.fold, cfg.value_source(), cfg.val_fraction, cfg.buffer, cfg.holdout,
-                               recordings=cfg.recordings)
+                               recordings=cfg.recordings, model=cfg.model)
     ck = torch.load(out / "best.pt", map_location=cfg.device, weights_only=False)
     model = make_model(cfg).to(cfg.device)
     model.load_state_dict(ck["model"])
@@ -886,6 +907,40 @@ def selftest_runs() -> None:
                 raise AssertionError(f"inconsistent fold runs {runs} accepted")
 
 
+def selftest_b() -> None:
+    """selftest_b trains model B on a synthetic cache with pixel features and checks its split, export and kind,
+    and that model A is initialised as before."""
+    import tempfile
+
+    cfg_a = Config(width=4, dilations=[1, 2], seed=3)
+    torch.manual_seed(3)
+    ref = ModelA(*features.sizes(False), 4, [1, 2])
+    got = make_model(cfg_a)
+    assert type(got) is ModelA and all(torch.equal(v, ref.state_dict()[k]) for k, v in got.state_dict().items())
+    with tempfile.TemporaryDirectory() as t:
+        data = Path(t)
+        cols = [cache.write_synthetic(data, "synthetic", k, n=40, h=4, w=5, seed=k, empty_s=(2,)) for k in (0, 1)]
+        parts = []
+        for k in (0, 1):
+            cache.build_one("synthetic", k, data, budget_gb=1, reserve_gb=0)
+            cache.write_synthetic_pix(data, "synthetic", k, cols[k], seed=k)
+            cache.add_pix("synthetic", k, data, budget_gb=1, reserve_gb=0)
+            parts.append(dataset.open_part("synthetic", k, None, data, pix=True))
+        split = dataset.make_split(registry.default_fold(), parts, None, dataset.VAL_FRACTION, 4, True, features.MODEL_B)
+        ok = np.concatenate([dataset.b_ok(p) for p in parts])
+        assert len(split.train) + len(split.val) <= ok.sum() and len(split.val) and len(split.train)
+        cfg = Config(model=features.MODEL_B, width=4, dilations=[1], device="cpu", batch=4, val_batch=8, epochs=1,
+                     threads=1, buffer=4, patience=0)
+        out = train(cfg, out=data / "b", split=split)
+        model, header = export.load(out / "model.m2vcnn")
+        assert isinstance(model, ModelB) and header["model"] == "B" and header["feature_schema"] == features.SCHEMA_B
+        assert (header["channels"], header["scalars"]) == features.sizes(False, features.MODEL_B) == (34, 20)
+        assert "model B" in header["meta"]["data"] and json.loads((out / "data.json").read_text())["params"]["model"] == "B"
+        res = json.loads((out / "result.json").read_text())
+        assert res["metrics"]["val_pictures"] == len(split.val), res["metrics"]
+        assert Config(**json.loads((out / "config.json").read_text())).model == "B"
+
+
 def train_epoch_files(out: Path) -> list[int]:
     """train_epoch_files returns the epochs with a checkpoint in a run directory."""
     return sorted(int(p.stem.split("-")[1]) for p in (out / "epochs").glob("epoch-*.pt"))
@@ -897,6 +952,7 @@ def selftest() -> None:
         selftest_metrics()
         selftest_config()
         selftest_runs()
+        selftest_b()
     print("train selftest: passed")
 
 
@@ -917,7 +973,7 @@ def config_from_args(args: argparse.Namespace) -> Config:
         epochs = epochs if epochs is not None else fold_runs["epochs"]
         schedule = schedule if schedule is not None else fold_runs["schedule_epochs"]
     cfg = Config(
-        fold=fold, width=args.width, dilations=args.dilations, recurrent=args.recurrent, values=args.values,
+        fold=fold, model=args.model, width=args.width, dilations=args.dilations, recurrent=args.recurrent, values=args.values,
         epochs=epochs if epochs is not None else 30, schedule_epochs=schedule, lr=args.lr,
         weight_decay=args.weight_decay, warmup_steps=args.warmup_steps, batch=args.batch, val_batch=args.val_batch,
         seed=args.seed, device=args.device, patience=args.patience, pos_weight=args.pos_weight,
@@ -935,13 +991,15 @@ def config_from_args(args: argparse.Namespace) -> Config:
 
 def build_parser() -> argparse.ArgumentParser:
     """build_parser returns the command-line parser."""
-    parser = argparse.ArgumentParser(description="Train model A.")
+    parser = argparse.ArgumentParser(description="Train model A or B.")
     parser.add_argument("--selftest", action="store_true", help="run the synthetic checks and exit")
     sub = parser.add_subparsers(dest="command")
     r = sub.add_parser("run", help="train a configuration")
     b = sub.add_parser("bench", help="measure throughput and estimate the epoch time")
     for p in (r, b):
         p.add_argument("--fold", default=None, help="a fold of the registry or all (default: its first fold)")
+        p.add_argument("--model", choices=features.MODELS, default=features.MODEL_A,
+                       help="model kind: A (bitstream) or B (bitstream and decoded frames)")
         p.add_argument("--width", type=int, default=24, help="C")
         p.add_argument("--dilations", type=int, nargs="+", default=list(DEFAULT_DILATIONS))
         p.add_argument("--recurrent", choices=RECURRENCE, default="none")
@@ -973,7 +1031,10 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--resume", type=Path, default=None, help="continue the run in this directory")
     r.add_argument("--go-validate", action=argparse.BooleanOptionalAction, default=None,
                    help="run goval.py on every epoch after training (default: for recurrent runs with holdout)")
-    r.add_argument("--go-workers", type=int, default=12, help="m2vcrun processes of the Go validation")
+    r.add_argument("--go-workers", type=int, default=None,
+                   help="realisations in parallel in the Go validation (default: 12, model B 6)")
+    r.add_argument("--go-a-weights", type=Path, default=None,
+                   help="model B with --go-validate (required): the model A of the fold, for the fallback")
     b.add_argument("--steps", type=int, default=100, help="training batches to time")
     b.add_argument("--val-batches", type=int, default=50, help="validation batches to time")
     v = sub.add_parser("validate", help="recompute the validation metrics of a run's best checkpoint")
@@ -1010,11 +1071,15 @@ def main(argv: list[str] | None = None) -> int:
         go = run_cfg.recurrent != "none" and run_cfg.holdout
     if go and not (common.bin_dir() / "m2vcrun").exists():
         raise FileNotFoundError(f"{common.bin_dir() / 'm2vcrun'} is needed for the Go validation (or --no-go-validate)")
+    if go and args.go_a_weights is None:
+        run_model = Config(**json.loads((args.resume / "config.json").read_text())).model if args.resume else cfg.model
+        if run_model == features.MODEL_B:
+            parser.error("the Go validation of a model B run needs --go-a-weights, the model A of the fold")
     out = train(cfg, args.name, args.resume)
     if go:
         from . import goval
 
-        print(json.dumps(_clean(goval.validate_run(out, workers=args.go_workers)), indent=1))
+        print(json.dumps(_clean(goval.validate_run(out, workers=args.go_workers, a_weights=args.go_a_weights)), indent=1))
     print(out)
     return 0
 

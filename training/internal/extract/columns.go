@@ -7,6 +7,7 @@ import (
 
 	"github.com/aethiopicuschan/m2vconceal/internal/feature"
 	"github.com/aethiopicuschan/m2vconceal/internal/grid"
+	"github.com/aethiopicuschan/m2vconceal/internal/pixel"
 	"github.com/aethiopicuschan/m2vconceal/internal/state"
 	"github.com/aethiopicuschan/m2vconceal/training/internal/npz"
 )
@@ -113,6 +114,10 @@ type record struct {
 	// grid and output describe the picture and its damage.
 	grid   *grid.Grid
 	output state.Output
+	// frame is the decoded frame of the picture and anchors the frames of
+	// its anchors, as Picture holds them.
+	frame   *pixel.Frame
+	anchors [2]*pixel.Frame
 }
 
 // encoder turns records into rows of the columns, reusing its buffer.

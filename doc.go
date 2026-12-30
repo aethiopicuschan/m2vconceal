@@ -17,6 +17,12 @@
 // convolutional network (model A) turns what it finds into a map of
 // probabilities, one per macroblock. The network runs in pure Go.
 //
+// A caller that also decodes the stream can give the Estimator the decoded
+// frames (EstimateFrame). A second network (model B) then also looks at the
+// frame of the picture and those of its two reference pictures: the steps
+// at the macroblock edges that concealment leaves, the texture, and how
+// much the picture and its references differ. See "Decoded frames" below.
+//
 // # Usage
 //
 // Create an Estimator per video stream with New and give it every picture of
@@ -44,9 +50,13 @@
 // network.
 //
 // New uses the weights embedded in the module, or those given with
-// WithWeights. It returns ErrNoModel if the module embeds none, as long as no
-// trained model is published. WithParallelism runs the network in row bands
-// on several goroutines.
+// WithWeights. It returns ErrNoModel only if the module is built without the
+// weights file of model A and none are given. WithParallelism runs the
+// network in row bands on several goroutines.
+//
+// Each Result tells which model produced it (Result.Model) and the
+// operating point of that model (Result.Threshold); Estimator.Threshold is
+// that of model A, which produces every result of Estimate.
 //
 // An Estimator is not safe for concurrent use; use one per stream.
 //
@@ -133,4 +143,50 @@
 // was trained on. Other decoders conceal differently, and repairs that
 // rebuild the missing rows (motion vector repair, freezing) change the
 // picture again.
+//
+// # Decoded frames (model B)
+//
+// EstimateFrame is Estimate with the decoded frame of the picture: the
+// decoder's output for exactly that picture, 8-bit 4:2:0 with both fields
+// interleaved, as FFmpeg outputs it (Frame). SkipFrame is Skip with the
+// frame of a skipped picture. Model B, the network that uses the frames,
+// comes from WithFrameWeights or from the weights embedded in the module;
+// it is optional, and TakesFrames reports whether the Estimator has it.
+//
+// Pictures still go to the Estimator in decode order, but a decoder outputs
+// frames in display order: an I or P picture comes out only after the next I
+// or P picture is decoded, and a B picture right after it is decoded. The
+// caller therefore pairs the frames with the coded pictures by their PTS and
+// holds each picture back until its frame is out, or until the decoder's
+// output has passed it without one: about one period of reference pictures
+// (three pictures, 0.1 s at 29.97 frames per second). Around a lost
+// reference picture, FFmpeg may output a frame only after frames presented
+// later: mostly up to six of them, rarely more than ten, so a caller that
+// waits for eight later frames, as the training tools do, misses very few. A
+// picture whose frame never comes, or whose PTS is shared with another
+// picture, gets f = nil. The Estimator copies the frame of every reference
+// picture into buffers of its own (three frames, about 7 MB at 1440x1080)
+// and never retains the caller's frames.
+//
+// Model B produces the result where it can: for a displayed picture whose
+// frame fits its size (Frame) and whose two reference pictures in front of
+// it in decode order got frames through EstimateFrame or SkipFrame. For a B
+// picture these are its two references; for a P picture its reference and
+// the one before; for an I picture the two previous ones. Elsewhere model A
+// produces it, without an error: when f is nil or does not fit, after a
+// reference picture passed to Estimate or Skip, after Reset, for a picture
+// that is not displayed, and always without model B. Estimate and
+// EstimateFrame can be mixed; the frames of reference pictures passed to
+// Estimate are simply missing. New loads the embedded model B whenever the
+// module has one, also for a caller that only uses Estimate, and the
+// Estimator is recurrent (Recurrent) if model A or model B is: the
+// propagated values then come from whichever model produced the result of a
+// reference picture. A model that is not recurrent does not read them, so
+// the results of Estimate do not depend on model B.
+//
+// Model B learned what FFmpeg's concealment (libavcodec's MPEG-2 decoder
+// with its default error concealment, guess_mvs+deblock, on one thread)
+// leaves in the frames. Frames from other decoders, or decoded with other
+// options, are out of the distribution it was trained on, and its results
+// on them are not meaningful; use Estimate then.
 package m2vconceal

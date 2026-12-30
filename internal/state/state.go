@@ -11,6 +11,11 @@
 // MPEG-2 decoder does with a stream whose damaged slices were cut out: it
 // conceals what is missing, keeps its references across the gap, and
 // predicts the following pictures from them.
+//
+// The Tracker also keeps a copy of the decoded frame of each reference
+// picture, if the caller gives it one (SetFrame, SkipFrame), for the pixel
+// features of internal/pixel: Frames returns the frames of the anchors of
+// the last picture stepped.
 package state
 
 import (
@@ -19,6 +24,7 @@ import (
 	"github.com/aethiopicuschan/m2vsyntax"
 
 	"github.com/aethiopicuschan/m2vconceal/internal/grid"
+	"github.com/aethiopicuschan/m2vconceal/internal/pixel"
 )
 
 // UnknownScore is the baseline score of a macroblock that is predicted from a
@@ -155,6 +161,11 @@ type slot struct {
 	// value is the value of every macroblock: what SetValues set, or else
 	// reach as 0 or 1.
 	value []float32
+	// frame is the buffer of the decoded frame of the picture, owned by
+	// the slot and reused; nil until the slot first needs one. hasFrame
+	// reports that it holds the frame of the picture.
+	frame    *pixel.Frame
+	hasFrame bool
 }
 
 // usable reports whether the damage of the slot is known for a picture of
@@ -173,8 +184,16 @@ type Tracker struct {
 	older slot
 	newer slot
 	// stored reports that the last call of Step made its picture the newer
-	// reference picture, so that SetValues applies to it.
+	// reference picture, so that SetValues and SetFrame apply to it.
 	stored bool
+	// spare is a frame buffer that belongs to no slot, nil until the first
+	// slot is dropped. A slot that is dropped leaves its buffer here and a
+	// new slot takes the spare one, so that the frame of the dropped slot
+	// stays intact until the next slot is made.
+	spare *pixel.Frame
+	// anchors holds the frames of the anchors A1 and A2 of the picture last
+	// stepped (Frames), nil where there is none.
+	anchors [2]*pixel.Frame
 }
 
 // New creates a Tracker that has not seen a reference picture yet.
@@ -196,10 +215,13 @@ func New() (t *Tracker) {
 // themselves predicted from unknown ones; they are not flagged, but the
 // damage reaches them through Reach, Frac, Max and Score, except where the
 // reference pictures since Reset are intra coded.
+//
+// The frames of the reference pictures are forgotten too.
 func (t *Tracker) Reset() {
-	t.older = slot{pts: -1, dts: -1}
-	t.newer = slot{pts: -1, dts: -1}
+	t.older = slot{pts: -1, dts: -1, frame: t.older.frame}
+	t.newer = slot{pts: -1, dts: -1, frame: t.newer.frame}
 	t.stored = false
+	t.anchors = [2]*pixel.Frame{}
 }
 
 // Skip accounts for a picture that the decoder decodes but the caller cannot
@@ -212,13 +234,95 @@ func (t *Tracker) Reset() {
 // not be passed to Skip: Skip would end the leading B picture rule of Step,
 // under which FFmpeg drops the B pictures in front of the first reference
 // picture since New.
+//
+// The new reference picture has no frame; SkipFrame gives it one.
 func (t *Tracker) Skip(pts int64, dts int64, anchor Anchor) {
 	t.stored = false
+	t.anchors = [2]*pixel.Frame{}
 	if anchor == AnchorNo {
 		return
 	}
+	dropped := t.older
 	t.older = t.newer
-	t.newer = slot{pts: pts, dts: dts}
+	t.newer = slot{pts: pts, dts: dts, frame: t.take(&dropped)}
+}
+
+// SkipFrame is Skip followed by storing a copy of f, the decoded frame of
+// the picture, as the frame of the new reference picture if the picture is
+// or may be one. It reports whether it stored the frame: not for a B
+// picture (AnchorNo) or a frame that is nil or not pixel.Frame.Valid. The
+// size of the picture is unknown, so the frame is not checked against it.
+// The Tracker never retains f.
+func (t *Tracker) SkipFrame(pts int64, dts int64, anchor Anchor, f *pixel.Frame) (ok bool) {
+	t.Skip(pts, dts, anchor)
+	if anchor != AnchorNo {
+		ok = t.newer.setFrame(f)
+	}
+	return
+}
+
+// take returns the spare frame buffer for a new slot and makes the buffer
+// of the dropped slot the spare one.
+func (t *Tracker) take(dropped *slot) (buffer *pixel.Frame) {
+	buffer, t.spare = t.spare, dropped.frame
+	return
+}
+
+// setFrame stores a copy of f in the slot and reports whether f is Valid.
+func (s *slot) setFrame(f *pixel.Frame) (ok bool) {
+	if !f.Valid() {
+		return
+	}
+	if s.frame == nil {
+		s.frame = &pixel.Frame{}
+	}
+	s.frame.CopyFrom(f)
+	s.hasFrame = true
+	ok = true
+	return
+}
+
+// frameOf returns the frame of the slot, or nil if it has none.
+func (s *slot) frameOf() (f *pixel.Frame) {
+	if s.hasFrame {
+		f = s.frame
+	}
+	return
+}
+
+// Frames returns the frames of the anchors A1 and A2 of the picture that
+// the last call of Step took, as internal/pixel needs them: the newer and
+// the older reference picture before the picture was stepped. For a B
+// picture they are its backward and forward reference pictures, for a P
+// picture A1 is its forward reference picture, for an I picture the
+// previous reference picture. A frame is nil if its reference picture has
+// none: if it was not given with SetFrame or SkipFrame, or Reset forgot it.
+// Both are nil after Skip, SkipFrame and Reset.
+//
+// The frames belong to the Tracker. They stay unchanged until the next call
+// of Step, Skip, SkipFrame or Reset, SetFrame included, and must not be
+// changed.
+func (t *Tracker) Frames() (a1 *pixel.Frame, a2 *pixel.Frame) {
+	a1, a2 = t.anchors[0], t.anchors[1]
+	return
+}
+
+// SetFrame stores a copy of f, the decoded frame of the reference picture
+// that the last call of Step stored, and reports whether it did. Like
+// SetValues, it does nothing if the last call was not a Step that stored
+// its picture (a B picture, a picture without intact macroblocks, or a call
+// of Skip or Reset since). It does nothing either if f does not fit the
+// size of the picture (pixel.Frame.Fits). Call it for every reference
+// picture the decoder outputs, damaged or not: the pictures predicted from
+// it need its frame. The Tracker never retains f and reuses its buffers,
+// so that storing frames of one size does not allocate once three reference
+// pictures were stored.
+func (t *Tracker) SetFrame(f *pixel.Frame) (ok bool) {
+	if !t.stored || !f.Fits(t.newer.width, t.newer.height) {
+		return
+	}
+	ok = t.newer.setFrame(f)
+	return
 }
 
 // Step takes the next picture in decode order and returns what is known
@@ -240,6 +344,7 @@ func (t *Tracker) Step(p Picture) (o Output) {
 		PropValue: make([]float32, n),
 	}
 	t.stored = false
+	t.anchors = [2]*pixel.Frame{t.newer.frameOf(), t.older.frameOf()}
 	for i := range g.MBs {
 		o.Lost[i] = g.MBs[i].Lost
 	}
@@ -427,8 +532,9 @@ func (t *Tracker) misrefB(p Picture, g *grid.Grid) (wrong [2]bool) {
 }
 
 // store makes the picture the newer reference picture, reusing the buffers of
-// the older one that is dropped. Its values are its reach as 0 or 1 until
-// SetValues sets them.
+// the older one that is dropped, except for its frame (see Tracker.spare).
+// Its values are its reach as 0 or 1 until SetValues sets them, and it has
+// no frame until SetFrame.
 func (t *Tracker) store(p Picture, o Output) {
 	dropped := t.older
 	t.older = t.newer
@@ -446,6 +552,7 @@ func (t *Tracker) store(p Picture, o Output) {
 		intra:  dropped.intra[:0],
 		lost:   dropped.lost[:0],
 		value:  dropped.value[:0],
+		frame:  t.take(&dropped),
 	}
 	for i := range mbs {
 		s.motion = append(s.motion, motion(&mbs[i]))

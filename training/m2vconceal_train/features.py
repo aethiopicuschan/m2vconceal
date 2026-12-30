@@ -15,6 +15,10 @@ below require at most 1e-6).
 The non-recurrent model uses the first ``CHANNELS - 1`` channels and the first
 ``SCALARS - 1`` scalars (it ignores ``prop_value`` and ``prop_value_mean``).
 
+Model B (feature schema 2, ``features_b``) inserts the pixel features that
+Go wrote to pix.npz between the non-recurrent channels and scalars of schema 1
+and the recurrent tail; see "model B" below.
+
 Usage::
 
     python -m m2vconceal_train.features --selftest
@@ -86,9 +90,82 @@ MAX_BITS = (1 << 15) - 1
 MAX_DISTANCE = 127
 
 
-def sizes(recurrent: bool) -> tuple[int, int]:
-    """sizes returns the number of channels and scalars of a model."""
-    return (CHANNELS, SCALARS) if recurrent else (CHANNELS - 1, SCALARS - 1)
+# --- model B (feature schema 2) ----------------------------------------------------
+#
+# Model B takes the decoded frames besides the bitstream. Its pixel features
+# are computed only in Go (internal/pixel, run by m2vcdata -frames), already
+# transformed and rounded to float16, and stored in pix.npz; Python never
+# recomputes them. The input layout (internal/feature.LayoutB) is: the 21
+# non-recurrent channels of schema 1, the 13 pixel channels, then
+# prop_value; the 16 non-recurrent scalars of schema 1, the 4 pixel
+# scalars, then prop_value_mean. A non-recurrent model drops the recurrent
+# tail (the last channel and scalar), as for model A, so the prefix rule
+# still holds.
+
+# MODELS are the model kinds; MODEL_A takes the bitstream features only,
+# MODEL_B the decoded frames too.
+MODEL_A, MODEL_B = "A", "B"
+MODELS = (MODEL_A, MODEL_B)
+# SCHEMA_B is the feature schema of model B.
+SCHEMA_B = 2
+# PIX_SCHEMA is the layout version of pix.npz (m2vcdata's pixSchema) and
+# PIXEL_SCHEMA the version of the pixel features (internal/pixel.Schema).
+PIX_SCHEMA = 1
+PIXEL_SCHEMA = 1
+# PIX_CHANNEL_NAMES and PIX_SCALAR_NAMES are internal/pixel.ChannelNames and ScalarNames.
+PIX_CHANNEL_NAMES = (
+    "b_max", "b_rel", "bc_max", "v_logvar", "v_gx", "v_gy",
+    "c_dA1", "c_dA2", "c_dA1c", "aa", "aa_c", "comb", "comb_rel",
+)
+PIX_SCALAR_NAMES = ("g_dA1", "g_aa", "g_hist", "g_hist_aa")
+PIX_CHANNELS = len(PIX_CHANNEL_NAMES)
+PIX_SCALARS = len(PIX_SCALAR_NAMES)
+# CHANNEL_NAMES_B and SCALAR_NAMES_B are the inputs of model B in order.
+CHANNEL_NAMES_B = (*CHANNEL_NAMES[:-1], *PIX_CHANNEL_NAMES, CHANNEL_NAMES[-1])
+SCALAR_NAMES_B = (*SCALAR_NAMES[:-1], *PIX_SCALAR_NAMES, SCALAR_NAMES[-1])
+CHANNELS_B = len(CHANNEL_NAMES_B)
+SCALARS_B = len(SCALAR_NAMES_B)
+
+
+def check_model(model: str) -> str:
+    """check_model returns model if it is a model kind, else raises ValueError."""
+    if model not in MODELS:
+        raise ValueError(f"model {model!r}, want one of {list(MODELS)}")
+    return model
+
+
+def sizes(recurrent: bool, model: str = MODEL_A) -> tuple[int, int]:
+    """sizes returns the number of channels and scalars of a model of the given kind."""
+    c, s = (CHANNELS, SCALARS) if check_model(model) == MODEL_A else (CHANNELS_B, SCALARS_B)
+    return (c, s) if recurrent else (c - 1, s - 1)
+
+
+def schema(model: str) -> int:
+    """schema returns the feature schema of a model kind."""
+    return SCHEMA if check_model(model) == MODEL_A else SCHEMA_B
+
+
+def features_b(columns: dict[str, np.ndarray], pix: np.ndarray, pix_scalars: np.ndarray,
+               recurrent: bool) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """features_b returns the input of model B (x[N,C,H,W], s[N,S], mask) from the bits columns and pix.npz rows.
+
+    pix is the float16 [N,13,H,W] and pix_scalars the [N,4] of the same
+    pictures; they are used as they are (Go transformed and rounded them).
+    """
+    x, s, mask = features(columns, recurrent)
+    xb = np.concatenate([x[:, :CHANNELS - 1], np.asarray(pix, np.float32), x[:, CHANNELS - 1:]], axis=1)
+    sb = np.concatenate([s[:, :SCALARS - 1], np.asarray(pix_scalars, np.float32), s[:, SCALARS - 1:]], axis=1)
+    return xb, sb, mask
+
+
+def features_b_torch(columns: dict[str, Any], pix: Any, pix_scalars: Any, recurrent: bool):
+    """features_b_torch is features_b on torch tensors on their device (see features_torch)."""
+    import torch
+
+    x, s, mask = features_torch(columns, recurrent)
+    xb = torch.cat([x[:, :CHANNELS - 1], pix.to(torch.float32), x[:, CHANNELS - 1:]], 1)
+    sb = torch.cat([s[:, :SCALARS - 1], pix_scalars.to(torch.float32), s[:, SCALARS - 1:]], 1)
+    return xb, sb, mask
 
 
 def _ssign(u: np.ndarray) -> np.ndarray:
@@ -446,7 +523,25 @@ def selftest() -> None:
     assert inside_data(data / "scratch" / "x") and not inside_data(data / ".." / "elsewhere")
     x21, s16, _ = features(_example(), recurrent=False)
     assert x21.shape == (1, 21, 2, 3) and s16.shape == (1, 16) and np.array_equal(x21, x[:, :21])
-    checks = 5
+    # Model B: the pixel features go between the base and the recurrent tail; without recurrence the tail is dropped.
+    assert sizes(True, MODEL_B) == (35, 21) and sizes(False, MODEL_B) == (34, 20) and schema(MODEL_B) == 2
+    assert CHANNEL_NAMES_B[20:22] == ("src_damage", "b_max") and CHANNEL_NAMES_B[-1] == "prop_value"
+    assert SCALAR_NAMES_B[15:17] == ("src_damage_mean", "g_dA1") and SCALAR_NAMES_B[-1] == "prop_value_mean"
+    pix = (np.arange(13 * 6, dtype=np.float32).reshape(1, 13, 2, 3) / 7).astype(np.float16)
+    ps = np.array([[0.5, -1.25, 2, 3]], np.float32)
+    xb, sb, mb = features_b(_example(), pix, ps, recurrent=True)
+    assert xb.shape == (1, 35, 2, 3) and sb.shape == (1, 21) and np.array_equal(mb, mask)
+    assert np.array_equal(xb[:, :21], x[:, :21]) and np.array_equal(xb[:, 21:34], pix.astype(np.float32))
+    assert np.array_equal(xb[:, 34], x[:, 21]) and np.array_equal(sb[:, 16:20], ps) and sb[0, 20] == s[0, 16]
+    xn, sn, _ = features_b(_example(), pix, ps, recurrent=False)
+    assert np.array_equal(xn, xb[:, :34]) and np.array_equal(sn, sb[:, :20])
+    try:
+        sizes(True, "C")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unknown model kind accepted")
+    checks = 6
     try:
         import torch
     except ImportError:
@@ -455,6 +550,9 @@ def selftest() -> None:
         tx, ts_, tm = features_torch({k: torch.from_numpy(v) for k, v in _example().items()}, recurrent=True)
         assert np.abs(tx.numpy() - x).max() <= 1e-6 and np.abs(ts_.numpy() - s).max() <= 1e-6
         assert np.array_equal(tm.numpy(), mask)
+        tb, tsb, _ = features_b_torch({k: torch.from_numpy(v) for k, v in _example().items()}, torch.from_numpy(pix),
+                                      torch.from_numpy(ps), recurrent=True)
+        assert np.abs(tb.numpy() - xb).max() <= 1e-6 and np.abs(tsb.numpy() - sb).max() <= 1e-6
         checks += 1
     print(f"features selftest: {checks} checks passed")
 

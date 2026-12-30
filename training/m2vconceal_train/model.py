@@ -1,4 +1,13 @@
-"""Model A: a small convolutional network over the macroblock grid.
+"""Models A and B: small convolutional networks over the macroblock grid.
+
+Model A takes the features of the bitstream (feature schema 1, features.py).
+Model B takes those and the pixel features of the decoded frames that the Go
+package internal/pixel computes (feature schema 2: the non-recurrent channels
+of schema 1, then the 13 pixel channels, then the recurrent channel
+prop_value; the non-recurrent scalars of schema 1, then the 4 pixel scalars,
+then the recurrent scalar; see internal/feature.LayoutB). Both have the same
+architecture; KINDS describes their inputs, and the header key "model" of a
+weights file names the kind (export.py).
 
 The architecture is fixed and must match the Go inference in internal/nn
 exactly; only the hyperparameters (input channels Cin, scalars S, width C and
@@ -26,7 +35,9 @@ names and shapes are those of the weights file:
 
 Inputs may carry more channels or scalars than the model uses: the model takes
 the first Cin channels and the first S scalars (prefix semantics of the
-feature schema). The Go side expects exactly Cin and S values.
+feature schema; for both kinds the recurrent tail comes last, so a model
+without recurrence takes the prefix without it). The Go side expects exactly
+Cin and S values.
 
 Run ``python -m m2vconceal_train.model --selftest`` for the synthetic checks.
 """
@@ -37,6 +48,7 @@ import argparse
 import math
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import torch
 import torch.nn.functional as F
@@ -47,6 +59,43 @@ from torch import nn
 DEFAULT_DILATIONS = (1, 2, 4, 8, 16, 1)
 # FILM_HIDDEN is the number of hidden units of the FiLM network.
 FILM_HIDDEN = 32
+# PIXEL_CHANNELS and PIXEL_SCALARS are the numbers of per-MB channels and
+# per-picture scalars of the pixel features (internal/pixel, schema 1), as
+# m2vcdata writes them to pix.npz.
+PIXEL_CHANNELS = 13
+PIXEL_SCALARS = 4
+
+
+@dataclass(frozen=True)
+class Kind:
+    """Kind describes the input of a model kind: its feature schema and its numbers of channels and scalars.
+
+    channels and scalars count the whole input, the recurrent tail of length
+    1 included (internal/feature.Layout); a model without recurrence takes
+    one channel and one scalar fewer.
+    """
+
+    # name is the header value of "model".
+    name: str
+    # feature_schema is the header value of "feature_schema".
+    feature_schema: int
+    # channels and scalars are the sizes of the input with recurrence.
+    channels: int
+    scalars: int
+
+    def sizes(self, recurrent: bool) -> tuple[int, int]:
+        """sizes returns the numbers of channels and scalars of a model of the kind with or without recurrence."""
+        return (self.channels, self.scalars) if recurrent else (self.channels - 1, self.scalars - 1)
+
+
+# The counts of schema 1 are those of features.py (22 channels, 17 scalars);
+# the selftest checks them, without importing it here.
+# KIND_A is model A: the features of the bitstream (feature schema 1).
+KIND_A = Kind("A", 1, 22, 17)
+# KIND_B is model B: those and the pixel features (feature schema 2).
+KIND_B = Kind("B", 2, KIND_A.channels + PIXEL_CHANNELS, KIND_A.scalars + PIXEL_SCALARS)
+# KINDS maps the header value of "model" to its kind.
+KINDS = {k.name: k for k in (KIND_A, KIND_B)}
 
 
 class Pointwise(nn.Module):
@@ -80,20 +129,30 @@ class Block(nn.Module):
         return h + F.relu(self.pw(self.dw(h)))
 
 
-class ModelA(nn.Module):
-    """ModelA is the network of the module docstring."""
+class Model(nn.Module):
+    """Model is the network of the module docstring, of model kind A or B."""
 
     def __init__(
-        self, channels: int, scalars: int, width: int = 24, dilations: Sequence[int] = DEFAULT_DILATIONS
+        self,
+        channels: int,
+        scalars: int,
+        width: int = 24,
+        dilations: Sequence[int] = DEFAULT_DILATIONS,
+        kind: str = KIND_A.name,
     ) -> None:
-        """__init__ creates a model with Cin = channels, S = scalars and C = width.
+        """__init__ creates a model of the kind (a key of KINDS) with Cin = channels, S = scalars and C = width.
 
-        The modules are registered in file order, so state_dict() lists the
-        parameters in the order of the weights file.
+        The kind does not restrict Cin and S, so that small synthetic models
+        can be made for tests; the Go Estimator checks them against the
+        kind's feature schema. The modules are registered in file order, so
+        state_dict() lists the parameters in the order of the weights file.
         """
         super().__init__()
+        if kind not in KINDS:
+            raise ValueError(f"unknown model kind {kind!r}, want one of {sorted(KINDS)}")
         if channels < 1 or scalars < 1 or width < 1 or not dilations or min(dilations) < 1:
             raise ValueError(f"invalid hyperparameters {channels=} {scalars=} {width=} {dilations=}")
+        self.kind = kind
         self.channels = channels
         self.scalars = scalars
         self.width = width
@@ -132,6 +191,35 @@ class ModelA(nn.Module):
         if mask is not None:
             p = p * mask.to(p.dtype)
         return p, z
+
+
+class ModelA(Model):
+    """ModelA is a Model of kind A, taking the features of the bitstream."""
+
+    def __init__(
+        self, channels: int, scalars: int, width: int = 24, dilations: Sequence[int] = DEFAULT_DILATIONS
+    ) -> None:
+        """__init__ creates a model of kind A with Cin = channels, S = scalars and C = width."""
+        super().__init__(channels, scalars, width, dilations, KIND_A.name)
+
+
+class ModelB(Model):
+    """ModelB is a Model of kind B, taking the features of the bitstream and of the decoded frames."""
+
+    def __init__(
+        self, channels: int, scalars: int, width: int = 24, dilations: Sequence[int] = DEFAULT_DILATIONS
+    ) -> None:
+        """__init__ creates a model of kind B with Cin = channels, S = scalars and C = width."""
+        super().__init__(channels, scalars, width, dilations, KIND_B.name)
+
+
+def make(kind: str, channels: int, scalars: int, width: int = 24,
+         dilations: Sequence[int] = DEFAULT_DILATIONS) -> Model:
+    """make returns a model of the kind (ModelA or ModelB) with the given hyperparameters."""
+    if kind not in KINDS:
+        raise ValueError(f"unknown model kind {kind!r}, want one of {sorted(KINDS)}")
+    cls = ModelA if kind == KIND_A.name else ModelB
+    return cls(channels, scalars, width, dilations)
 
 
 def selftest() -> None:
@@ -179,12 +267,38 @@ def selftest() -> None:
         z2 = torch.einsum("c,nchw->nhw", m.head.weight[0, :6], h)
         z2 = z2 + torch.einsum("c,nchw->nhw", m.head.weight[0, 6:], r) + m.head.bias[0]
     assert torch.allclose(z, z2, atol=1e-5), (z - z2).abs().max()
+    selftest_kinds()
     print("model selftest: passed")
+
+
+def selftest_kinds() -> None:
+    """selftest_kinds checks the kinds against features.py and that both kinds share the architecture."""
+    from . import features
+
+    assert ModelA(3, 2, 4, (1,)).kind == "A" and Model(3, 2, 4, (1,)).kind == "A"
+    assert KIND_A.sizes(True) == features.sizes(True) and KIND_A.sizes(False) == features.sizes(False)
+    assert KIND_A.feature_schema == features.SCHEMA == 1
+    assert KIND_B.sizes(True) == (35, 21) and KIND_B.sizes(False) == (34, 20) and KIND_B.feature_schema == 2
+    torch.manual_seed(3)
+    a = make("A", 5, 3, 6, (1, 2))
+    b = make("B", 5, 3, 6, (1, 2))
+    assert isinstance(a, ModelA) and isinstance(b, ModelB) and (a.kind, b.kind) == ("A", "B")
+    assert {k: v.shape for k, v in a.state_dict().items()} == {k: v.shape for k, v in b.state_dict().items()}
+    b.load_state_dict(a.state_dict())
+    x, s = torch.randn(1, 5, 3, 4), torch.rand(1, 3)
+    with torch.no_grad():
+        assert torch.equal(a(x, s)[0], b(x, s)[0])
+    for bad in (lambda: make("C", 5, 3), lambda: Model(5, 3, kind="b")):
+        try:
+            bad()
+        except ValueError:
+            continue
+        raise AssertionError("unknown kind accepted")
 
 
 def main(argv: list[str] | None = None) -> int:
     """main is the command-line entry point."""
-    parser = argparse.ArgumentParser(description="Model A of m2vconceal.")
+    parser = argparse.ArgumentParser(description="Models A and B of m2vconceal.")
     parser.add_argument("--selftest", action="store_true", help="run the synthetic checks and exit")
     args = parser.parse_args(argv)
     if args.selftest:

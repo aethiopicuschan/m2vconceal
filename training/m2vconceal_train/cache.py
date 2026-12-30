@@ -1,4 +1,4 @@
-"""Compact memory-mapped training cache of model A, one per realisation.
+"""Compact memory-mapped training cache of models A and B, one per realisation.
 
 Training reads the raw bits.npz columns that features.py needs, many times
 over. bits.npz is a Deflate-compressed zip that can only be streamed, so this
@@ -9,6 +9,8 @@ picture:
     DATA/cache/<rec_id>/r<k>/
         planes.npy        int16 [M, P, H, W], the per-MB planes of PLANES
         prop_<name>.npy   float16 [M, H, W], prop_value of a value source
+        pix.npy           float16 [M, 13, H, W], the pixel features of model B (cache pix)
+        pix_pictures.npz  b_ok, has_frame [M] and pix_scalars float32 [M, 4] (cache pix)
         pictures.npz      per-picture columns and metadata (loaded into memory)
         manifest.json     sources, schemas, counts, sizes, layout
 
@@ -32,6 +34,16 @@ is the teacher-forced column of bits.npz (m2vcdata -values labels.npz
 -values-key label:8), and ``cache values`` adds another source (for example
 predictions of a previous model) from a bits archive made with other values.
 
+``cache pix`` adds the pixel features of model B from pix.npz of the
+realisation (the pipeline step pix: m2vcdata -frames, one row per bits.npz
+row; Go computed, transformed and rounded them, so they are copied as they
+are). pix.npy holds the 13 channels of every kept picture (zeros where model
+B does not run) and pix_pictures.npz whether it runs (b_ok), whether the
+picture got its frame and the 4 scalars. The rows are checked against the
+cache (pts, decode_index) and the meta against the layout of features.py.
+The entry stays valid when pix.npz is deleted afterwards (``--delete-source``,
+about 3.7 GB per realisation) and is redone when pix.npz changes.
+
 pictures.npz holds, per kept picture: the bits row, pts, decode_index,
 coding_type, the picture columns of the features (misref, distance, activity,
 activity_known, quantiser, src_unknown), the GOP and position of its PTS in
@@ -43,14 +55,18 @@ The build is idempotent: a realisation is rebuilt when its manifest is
 missing, its cache schema differs, or a source file (bits, labels,
 exclusion, clean trim, schedule) changed size or modification time, or
 bits.npz has another archive or feature schema. Each realisation is written
-to a temporary directory and renamed into place. Before writing, the build
-checks that the whole cache stays within the disk budget (``--budget-gb``,
-300 GB by default) and that the disk keeps ``--reserve-gb`` free.
+to a temporary directory and renamed into place (a rebuild drops the value
+sources and pixel features added later). Before writing, the build checks
+that the whole cache stays within the disk budget (``--budget-gb``, 480 GB
+by default: about 195 GB for model A, 155 GB for the pixel features and
+12 GB per further value source) and that the disk keeps ``--reserve-gb``
+free.
 
 Usage (from the training directory)::
 
     python -m m2vconceal_train.cache build [--only REC_ID ...] [--workers 6] [--force]
     python -m m2vconceal_train.cache values --name pred_<fold> --bits-name bits_pred_<fold>.npz [--only ...]
+    python -m m2vconceal_train.cache pix [--only ...] [--workers 4] [--delete-source]
     python -m m2vconceal_train.cache status
     python -m m2vconceal_train.cache verify --rec REC_ID --k 0 [--count 64]
 """
@@ -58,19 +74,23 @@ Usage (from the training directory)::
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import json
 import logging
 import os
 import shutil
 import sys
+import threading
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
+from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
 
-from . import common, evaluate, features, metrics, registry
+from . import common, evaluate, features, frames, metrics, registry
 
 log = logging.getLogger("m2vconceal_train.cache")
 
@@ -103,12 +123,20 @@ MB_SOURCE_COLUMNS = (*BIT_COLUMNS, "frac", "max", "mv", "mvdiff", "bits", "src_m
 LABEL_VALUES = "label"
 # CHUNK is the number of bits rows read at a time.
 CHUNK = 512
-# DEFAULT_BUDGET_GB is the disk budget of the whole cache (spec: at most 300 GB).
-DEFAULT_BUDGET_GB = 300.0
+# DEFAULT_BUDGET_GB is the disk budget of the whole cache: 300 GB for model A
+# (spec of stage 3), raised by about 150 GB for the pixel features of model B
+# and two more value sources (spec of stage 4).
+DEFAULT_BUDGET_GB = 480.0
 # DEFAULT_RESERVE_GB is the free disk space that must remain after a build.
 DEFAULT_RESERVE_GB = 100.0
 # GB is 10^9 bytes.
 GB = 1e9
+# PIX_SOURCE is the pix.npz of a realisation; PIX_FILE and PIX_PICTURES are its cached copy.
+PIX_SOURCE = "pix.npz"
+PIX_FILE = "pix.npy"
+PIX_PICTURES = "pix_pictures.npz"
+# PIX_CHUNK is the number of pix.npz rows read at a time (about 20 MB at 90x68).
+PIX_CHUNK = 128
 
 
 def cache_root(data: Path | None = None) -> Path:
@@ -151,10 +179,41 @@ def read_manifest(d: Path) -> dict[str, Any] | None:
 
 
 def write_json(path: Path, doc: dict[str, Any]) -> None:
-    """write_json writes JSON atomically (temporary file and rename)."""
-    tmp = path.with_name(path.name + ".partial")
-    tmp.write_text(json.dumps(doc, indent=1, sort_keys=True))
-    os.replace(tmp, path)
+    """write_json writes JSON atomically (temporary file and rename).
+
+    The temporary name is unique to the process and thread, so that two
+    writers cannot write into the same temporary file.
+    """
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.partial")
+    try:
+        tmp.write_text(json.dumps(doc, indent=1, sort_keys=True))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+MANIFEST_LOCK = "manifest.lock"
+
+
+@contextlib.contextmanager
+def manifest_update(d: Path) -> Iterator[dict[str, Any]]:
+    """manifest_update yields the manifest of the cache directory d under an exclusive lock and writes it back.
+
+    Two folds share training recordings, so jobs of both folds (processes or
+    threads) may add entries to the same manifest at the same time; without
+    the lock one would overwrite the other's entry. The manifest is written
+    only if the block returns normally.
+    """
+    with open(d / MANIFEST_LOCK, "a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            m = read_manifest(d)
+            if m is None:
+                raise RuntimeError(f"{d}: no manifest")
+            yield m
+            write_json(d / "manifest.json", m)
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
 def layout() -> dict[str, Any]:
@@ -568,9 +627,113 @@ def add_values(rec_id: str, k: int, name: str, bits_name: str, data: Path | None
     entry = {"file": out.name, "key": (bmeta.get("values") or {}).get("key"), "source": src,
              "checked": "every cached column but prop_value equals bits.npz", "values_meta": bmeta.get("values"),
              "counts": {k_: v for k_, v in bmeta.get("counts", {}).items() if k_.startswith("anchors")}}
-    m["values"][name] = entry
-    m["bytes"] = sum(f.stat().st_size for f in d.iterdir() if f.is_file())
-    write_json(d / "manifest.json", m)
+    with manifest_update(d) as m:
+        m["values"][name] = entry
+        m["bytes"] = sum(f.stat().st_size for f in d.iterdir() if f.is_file())
+    return entry
+
+
+# --- pixel features of model B -------------------------------------------------------------
+
+
+def pix_stale_reason(rec_id: str, k: int, data: Path | None = None) -> str | None:
+    """pix_stale_reason returns why the pixel features of a realisation must be (re)added, or None.
+
+    A pix.npz deleted after it was cached does not make the entry stale; a
+    changed one does.
+    """
+    why = stale_reason(rec_id, k, data)
+    if why:
+        return f"cache: {why}"
+    d = cache_dir(rec_id, k, data)
+    m = read_manifest(d) or {}
+    e = m.get("pix")
+    if e is None:
+        return "no pixel features"
+    if not all((d / f).exists() for f in (e["file"], e["pictures"])):
+        return "files missing"
+    have = _source(common.realisation_dir(rec_id, k, data) / PIX_SOURCE)
+    if have is not None and have != e["source"]:
+        return "source pix.npz changed"
+    want = {"pix_schema": features.PIX_SCHEMA, "pixel_schema": features.PIXEL_SCHEMA,
+            "feature_schema_b": features.SCHEMA_B, "channels": list(features.PIX_CHANNEL_NAMES),
+            "scalars": list(features.PIX_SCALAR_NAMES)}
+    for key, v in want.items():
+        if e.get(key) != v:
+            return f"{key} changed"
+    return None
+
+
+def add_pix(rec_id: str, k: int, data: Path | None = None, budget_gb: float = DEFAULT_BUDGET_GB,
+            reserve_gb: float = DEFAULT_RESERVE_GB, force: bool = False, delete_source: bool = False) -> dict[str, Any]:
+    """add_pix copies the pixel features of the cached pictures from pix.npz into pix.npy and pix_pictures.npz.
+
+    Returns the "pix" entry of the manifest. pix.npz must have the rows of
+    bits.npz (checked on the cached rows by pts and decode_index) and the
+    layout of features.py (frames.check_pix_meta).
+    """
+    d = cache_dir(rec_id, k, data)
+    m = read_manifest(d)
+    if m is None or stale_reason(rec_id, k, data):
+        raise RuntimeError(f"{d}: cache missing or stale; run cache build first")
+    if not force and pix_stale_reason(rec_id, k, data) is None:
+        return m["pix"]
+    path = common.realisation_dir(rec_id, k, data) / PIX_SOURCE
+    src = _source(path)
+    if src is None:
+        raise FileNotFoundError(f"{path} (run the pipeline step pix)")
+    meta = features.bits_meta(path)
+    frames.check_pix_meta(meta)
+    h, w = m["grid"]
+    if (meta.get("height"), meta.get("width")) != (h, w):
+        raise ValueError(f"{path}: grid {meta.get('height')}x{meta.get('width')}, cache {h}x{w}")
+    with np.load(d / "pictures.npz") as z:
+        pic = {key: z[key] for key in ("row", "pts", "decode_index")}
+    rows = pic["row"].astype(np.int64)
+    r = evaluate.NpzReader(path)
+    try:
+        pts, dec = r.load("pts"), r.load("decode_index")
+        b_ok, has_frame, scalars = r.load("b_ok"), r.load("has_frame"), r.load("pix_scalars")
+        (shape, _) = r.info("pix")
+    finally:
+        r.close()
+    n = m["counts"]["bits_pictures"]
+    if pts.size != n or tuple(shape) != (n, features.PIX_CHANNELS, h, w):
+        raise ValueError(f"{path}: {pts.size} pictures, pix {tuple(shape)}; bits.npz has {n} of {h}x{w}")
+    if not (np.array_equal(pts[rows], pic["pts"]) and np.array_equal(dec[rows], pic["decode_index"])):
+        raise ValueError(f"{path}: the pictures differ from bits.npz")
+    mcount = rows.size
+    old = sum((d / f).stat().st_size for f in (PIX_FILE, PIX_PICTURES) if (d / f).exists())
+    check_disk(mcount * features.PIX_CHANNELS * h * w * 2, budget_gb, reserve_gb, data, old)
+    tmp = d / f"{PIX_FILE}.partial"
+    out = np.lib.format.open_memmap(tmp, "w+", np.float16, (mcount, features.PIX_CHANNELS, h, w))
+    pos = np.full(n, -1, np.int64)
+    pos[rows] = np.arange(mcount)
+    for start, chunk in common.iter_npz_rows(path, "pix", PIX_CHUNK):
+        o = pos[start:start + len(chunk)]
+        sel = np.flatnonzero(o >= 0)
+        if sel.size:
+            out[o[sel]] = chunk[sel]
+    out.flush()
+    del out
+    ptmp = d / f"{PIX_PICTURES}.partial.npz"
+    np.savez(ptmp, b_ok=b_ok[rows].astype(bool), has_frame=has_frame[rows].astype(bool),
+             pix_scalars=scalars[rows].astype(np.float32))
+    os.replace(tmp, d / PIX_FILE)
+    os.replace(ptmp, d / PIX_PICTURES)
+    entry = {
+        "file": PIX_FILE, "pictures": PIX_PICTURES, "source": src,
+        **{key: meta.get(key) for key in ("pix_schema", "pixel_schema", "feature_schema_b", "channels", "scalars",
+                                          "transformed", "go_sources")},
+        "checked": "pts and decode_index of the cached rows equal bits.npz",
+        "counts": {"kept": int(mcount), "b_ok": int(b_ok[rows].sum()), "with_frame": int(has_frame[rows].sum()),
+                   "pix_npz": meta.get("counts")},
+    }
+    with manifest_update(d) as m:
+        m["pix"] = entry
+        m["bytes"] = sum(f.stat().st_size for f in d.iterdir() if f.is_file())
+    if delete_source:
+        path.unlink()
     return entry
 
 
@@ -608,6 +771,16 @@ def _build_task(rec_id: str, k: int, budget_gb: float, reserve_gb: float) -> dic
     return {"rec_id": rec_id, "k": k, "kept": m["counts"]["kept"], "bytes": m["bytes"], "seconds": m["seconds"]}
 
 
+def _pix_task(rec_id: str, k: int, budget_gb: float, reserve_gb: float, force: bool,
+              delete_source: bool) -> dict[str, Any]:
+    """_pix_task adds the pixel features of one realisation in a worker."""
+    t0 = time.monotonic()
+    e = add_pix(rec_id, k, budget_gb=budget_gb, reserve_gb=reserve_gb, force=force, delete_source=delete_source)
+    log.info("%s r%d: pixel features of %d pictures (%d with b_ok) in %.0f s", rec_id, k, e["counts"]["kept"],
+             e["counts"]["b_ok"], time.monotonic() - t0)
+    return {"rec_id": rec_id, "k": k, "b_ok": e["counts"]["b_ok"], "seconds": round(time.monotonic() - t0, 1)}
+
+
 def _values_task(rec_id: str, k: int, name: str, bits_name: str, budget_gb: float, reserve_gb: float,
                  force: bool) -> dict[str, Any]:
     """_values_task adds one value source in a worker."""
@@ -641,6 +814,7 @@ def status(data: Path | None = None) -> list[dict[str, Any]]:
             "rec_id": rec, "k": k, "stale": stale_reason(rec, k, data),
             "kept": m["counts"]["kept"] if m else None, "bytes": m["bytes"] if m else None,
             "values": sorted(m["values"]) if m else None,
+            "pix": pix_stale_reason(rec, k, data) or "current",
         })
     return out
 
@@ -753,6 +927,76 @@ def write_synthetic(data: Path, rec_id: str, k: int, n: int = 16, h: int = 3, w:
     return cols
 
 
+def write_synthetic_pix(data: Path, rec_id: str, k: int, columns: dict[str, np.ndarray], seed: int = 0,
+                        pts_shift: int = 0) -> dict[str, np.ndarray]:
+    """write_synthetic_pix writes a pix.npz for the bits columns of write_synthetic and returns its arrays.
+
+    Model B runs (b_ok) for most displayed pictures with a non-empty S; the
+    others get zeros, as m2vcdata writes them. pts_shift moves the time
+    stamps (a pix.npz of other pictures).
+    """
+    rng = np.random.default_rng(seed + 100)
+    n, h, w = columns["lost"].shape
+    s_any = ((columns["lost"] != 0) | (columns["reach"] != 0)).reshape(n, -1).any(1)
+    has = columns["displayed"].astype(bool) & (rng.random(n) < 0.9)
+    ok = has & s_any & (rng.random(n) < 0.85)
+    pix = (rng.normal(0, 2, (n, features.PIX_CHANNELS, h, w)) * ok[:, None, None, None]).astype(np.float16)
+    sc = (rng.normal(0, 2, (n, features.PIX_SCALARS)) * ok[:, None]).astype(np.float16).astype(np.float32)
+    meta = {"pix_schema": features.PIX_SCHEMA, "pixel_schema": features.PIXEL_SCHEMA,
+            "feature_schema_b": features.SCHEMA_B, "channels": list(features.PIX_CHANNEL_NAMES),
+            "scalars": list(features.PIX_SCALAR_NAMES), "width": w, "height": h, "counts": {"b_ok": int(ok.sum())}}
+    arrays = {"decode_index": columns["decode_index"], "pts": columns["pts"] + pts_shift, "has_frame": has,
+              "b_ok": ok, "pix": pix, "pix_scalars": sc}
+    np.savez(common.realisation_dir(rec_id, k, data) / PIX_SOURCE, meta=common.meta_array(meta), **arrays)
+    return arrays
+
+
+def selftest_pix() -> None:
+    """selftest_pix adds the pixel features of a synthetic realisation and checks rows, staleness and refusals."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as t:
+        data = Path(t)
+        rec = "synthetic"
+        cols = write_synthetic(data, rec, 0, empty_s=(2,), excluded=(5,), hidden=(7,))
+        build_one(rec, 0, data, budget_gb=1, reserve_gb=0)
+        assert pix_stale_reason(rec, 0, data) == "no pixel features"
+        want = write_synthetic_pix(data, rec, 0, cols)
+        e = add_pix(rec, 0, data, budget_gb=1, reserve_gb=0)
+        d = cache_dir(rec, 0, data)
+        with np.load(d / "pictures.npz") as z:
+            rows = z["row"]
+        got = np.load(d / PIX_FILE, mmap_mode="r")
+        assert np.array_equal(np.asarray(got).view(np.int16), want["pix"][rows].view(np.int16))
+        with np.load(d / PIX_PICTURES) as z:
+            assert np.array_equal(z["b_ok"], want["b_ok"][rows]) and np.array_equal(z["pix_scalars"], want["pix_scalars"][rows])
+            assert np.array_equal(z["has_frame"], want["has_frame"][rows])
+        assert e["counts"]["b_ok"] == int(want["b_ok"][rows].sum()) > 0 and pix_stale_reason(rec, 0, data) is None
+        assert add_pix(rec, 0, data, budget_gb=1, reserve_gb=0) == e
+        # A changed pix.npz makes the entry stale; a deleted one does not.
+        os.utime(common.realisation_dir(rec, 0, data) / PIX_SOURCE, (1, 1))
+        assert pix_stale_reason(rec, 0, data) == "source pix.npz changed"
+        add_pix(rec, 0, data, budget_gb=1, reserve_gb=0, delete_source=True)
+        assert pix_stale_reason(rec, 0, data) is None
+        assert not (common.realisation_dir(rec, 0, data) / PIX_SOURCE).exists()
+        # Other pictures, another layout or another grid are refused.
+        for kind in ("pts", "schema", "grid"):
+            write_synthetic_pix(data, rec, 0, cols, pts_shift=1 if kind == "pts" else 0)
+            path = common.realisation_dir(rec, 0, data) / PIX_SOURCE
+            if kind != "pts":
+                with np.load(path) as z:
+                    arrays = {key: z[key] for key in z.files}
+                meta = common.read_meta(arrays)
+                meta.update({"pix_schema": 9} if kind == "schema" else {"width": 99})
+                arrays["meta"] = common.meta_array(meta)
+                np.savez(path, **arrays)
+            try:
+                add_pix(rec, 0, data, budget_gb=1, reserve_gb=0, force=True)
+            except (ValueError, frames.FramesError):
+                continue
+            raise AssertionError(f"pix.npz with another {kind} accepted")
+
+
 def selftest_build() -> None:
     """selftest_build builds the cache of a synthetic realisation and checks the picture selection, verify,
     the value sources and the staleness rules."""
@@ -818,6 +1062,21 @@ def selftest_build() -> None:
         write_synthetic(data, rec, 0, name="bits_ok.npz", columns=ok)
         add_values(rec, 0, "ok", "bits_ok.npz", data, budget_gb=1, reserve_gb=0)
 
+        # Concurrent manifest updates (threads here, processes in practice) keep every entry.
+        def bump(i: int) -> None:
+            for j in range(20):
+                with manifest_update(d) as m_:
+                    m_.setdefault("test_updates", {})[f"{i}-{j}"] = j
+        threads = [threading.Thread(target=bump, args=(i,)) for i in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        m = read_manifest(d)
+        assert len(m.pop("test_updates")) == 120
+        assert not list(d.glob("*.partial"))
+        write_json(d / "manifest.json", m)
+
         # A layout constant that differs from the manifest makes the cache stale.
         m = read_manifest(d)
         m["flag_bits"]["y"] = 14
@@ -856,24 +1115,27 @@ def selftest() -> None:
     pos, gop = picture_positions(np.array([5, 7, 99, 9]), {5: (0, 1), 7: (1, 1), 9: (2, 2)})
     assert pos.tolist() == [0, 1, 1, 2] and gop.tolist() == [1, 1, 1, 2]
     selftest_build()
+    selftest_pix()
     print("cache selftest: passed")
 
 
 def main(argv: list[str] | None = None) -> int:
     """main is the command-line entry point."""
-    parser = argparse.ArgumentParser(description="Memory-mapped training cache of model A.")
+    parser = argparse.ArgumentParser(description="Memory-mapped training cache of models A and B.")
     parser.add_argument("--selftest", action="store_true", help="run the synthetic checks and exit")
     sub = parser.add_subparsers(dest="command")
     b = sub.add_parser("build", help="build or refresh the caches")
     v = sub.add_parser("values", help="add a value source (prop_value of another bits archive)")
-    for p in (b, v):
+    x = sub.add_parser("pix", help="add the pixel features of model B (pix.npz of the pipeline step pix)")
+    for p in (b, v, x):
         p.add_argument("--only", nargs="*", help="rec_ids (default: every labelled recording)")
-        p.add_argument("--workers", type=int, default=6, help="parallel processes")
+        p.add_argument("--workers", type=int, default=4 if p is x else 6, help="parallel processes")
         p.add_argument("--force", action="store_true", help="rebuild even if current")
         p.add_argument("--budget-gb", type=float, default=DEFAULT_BUDGET_GB, help="disk budget of the whole cache")
         p.add_argument("--reserve-gb", type=float, default=DEFAULT_RESERVE_GB, help="free space to keep on the disk")
     v.add_argument("--name", required=True, help="name of the value source (prop_<name>.npy)")
     v.add_argument("--bits-name", required=True, help="the bits archive in each realisation directory")
+    x.add_argument("--delete-source", action="store_true", help="delete pix.npz once cached")
     sub.add_parser("status", help="list the caches")
     q = sub.add_parser("verify", help="compare cached pictures with bits.npz and labels.npz")
     q.add_argument("--rec", required=True)
@@ -920,6 +1182,20 @@ def main(argv: list[str] | None = None) -> int:
             need, replacing = need + n, replacing + r
         check_disk(need, args.budget_gb, args.reserve_gb, replacing=replacing)
         results = _run(tasks, _build_task, args.workers, logfile)
+    elif args.command == "pix":
+        tasks = []
+        for rec, k in realisations(args.only):
+            why = "forced" if args.force else pix_stale_reason(rec, k)
+            if why:
+                log.info("%s r%d: pixel features (%s)", rec, k, why)
+                tasks.append((rec, k, args.budget_gb, args.reserve_gb, args.force, args.delete_source))
+        need = 0
+        for rec, k, *_ in tasks:
+            m = read_manifest(cache_dir(rec, k)) or {}
+            h, w = m.get("grid", (0, 0))
+            need += m.get("counts", {}).get("kept", 0) * features.PIX_CHANNELS * h * w * 2
+        check_disk(need, args.budget_gb, args.reserve_gb)
+        results = _run(tasks, _pix_task, args.workers, logfile)
     else:
         tasks = [(rec, k, args.name, args.bits_name, args.budget_gb, args.reserve_gb, args.force)
                  for rec, k in realisations(args.only)]

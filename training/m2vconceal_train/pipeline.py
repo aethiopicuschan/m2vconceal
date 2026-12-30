@@ -12,7 +12,8 @@ newer than its inputs; the bitstream steps also check the archive schema):
   commit) and DATA/bin/m2vcdata (go build of training/cmd/m2vcdata, GOWORK=off,
   with the digest of the Go sources linked in, which m2vcdata writes to the
   meta of its archives as go_sources; rebuilt when a source is newer or the
-  digest differs)
+  digest differs), and DATA/bin/m2vcrun (go build of training/cmd/m2vcrun,
+  rebuilt when a source is newer)
 - per recording (DATA/work/<rec_id>/):
   ``clean-trim`` (tsfixer trim of the clean recording -> clean_trim.ts),
   ``clean-bits`` (m2vcdata -> clean_trim.npz; any archive schema from 1 on
@@ -46,6 +47,22 @@ tsfixer and m2vcdata must be built with CGO_ENABLED=0; other binaries in
 DATA/bin are rebuilt.
 - ``decoder-check``: once, compare the pinned decoder options with the
   library defaults on a damaged trim output (stored in the manifest)
+- ``pix`` (not run unless selected): per realisation, the pixel features of
+  model B: frames.py decodes trim.ts with the pinned decoder and streams the
+  frames to ``m2vcdata -i trim.ts -frames - -pix pix.npz`` (pix.npz, one
+  row per row of bits.npz; checked against bits.npz, and m2vcdata must have
+  read every frame written, before it is renamed into place). It is
+  idempotent by the pix.npz meta (PIX_SCHEMA, features.PIXEL_SCHEMA,
+  features.SCHEMA_B) and by trim.ts, bits.npz and the frame writer's code.
+  Like bits, it is not stale when only the Go sources change: bump
+  pixel.Schema (internal/pixel) when the features change, or use --force.
+  A realisation whose pix.npz was deleted after ``cache pix`` stored it
+  (``--delete-source``) is skipped as "cached" while that cache entry is
+  current. At most PIX_WORKERS realisations run at once (each is a
+  decoder and an m2vcdata process; ``--pix-bands`` row bands per m2vcdata).
+  pix.npz is large (about 3.7 GB per realisation, and as much again in
+  temporary files while it is written); delete it once the cache holds it
+  (cache.py pix)
 
 DATA/manifest.json records tool versions, seeds, inputs and check results.
 Logs go to DATA/logs/ (one file per run, one per subprocess step).
@@ -65,13 +82,13 @@ import tempfile
 import time
 import zipfile
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from . import common, exclusion, features, labels, registry
+from . import common, exclusion, features, frames, labels, registry
 
 log = logging.getLogger("m2vconceal_train.pipeline")
 
@@ -82,13 +99,22 @@ CODE_LABELS = common.code_files("labels", "common")
 CODE_EXCLUSION = common.code_files("exclusion", "common")
 CODE_INJECT = common.code_files("inject", "tsio", "srcstats")
 CODE_CHECK = common.code_files("pipeline", "common")
+CODE_FRAMES = common.code_files("frames", "common")
 
 STEP_BUILD = "build"
 CLEAN_STEPS = ("clean-trim", "clean-bits", "clean-labels", "exclusion")
 REAL_STEPS = ("inject", "trim", "labels", "bits")
 STEP_CHECK = "check"
 STEP_DECODER = "decoder-check"
-ALL_STEPS = (STEP_BUILD, *CLEAN_STEPS, *REAL_STEPS, STEP_CHECK, STEP_DECODER)
+STEP_PIX = "pix"
+ALL_STEPS = (STEP_BUILD, *CLEAN_STEPS, *REAL_STEPS, STEP_CHECK, STEP_DECODER, STEP_PIX)
+# DEFAULT_STEPS are the steps run without --steps: all but pix, which writes
+# about 100 GB and is only needed for model B.
+DEFAULT_STEPS = tuple(s for s in ALL_STEPS if s != STEP_PIX)
+# PIX_WORKERS is the greatest number of realisations of the pix step at once.
+PIX_WORKERS = 5
+# PIX_FILE is the output of the pix step in a realisation directory.
+PIX_FILE = "pix.npz"
 
 DEFAULT_WORKERS = 12
 # DEFAULT_MIN_AGE is how long (seconds) a recording must be unmodified before
@@ -122,6 +148,8 @@ class Config:
     realisations: int = registry.REALISATIONS
     # run_log is the log file of this run (None in dry-run mode).
     run_log: Path | None = None
+    # pix_bands is the number of row bands m2vcdata computes the pixel features in.
+    pix_bands: int = 1
 
     @property
     def tsfixer(self) -> Path:
@@ -380,12 +408,12 @@ def build(cfg: Config) -> dict[str, Any]:
         info["tsfixer"]["provenance"] = tsfixer_binary_ok(cfg.tsfixer)
         info["m2vcdata"] = m2vcdata_info(cfg, tree)
         built = info["m2vcdata"]["build"]
-        if not info["m2vcdata"]["binary_matches_sources"] and cfg.steps & {"clean-bits", "bits"}:
+        if not info["m2vcdata"]["binary_matches_sources"] and cfg.steps & {"clean-bits", "bits", STEP_PIX}:
             log.warning("%s was not built from the current Go sources; run the build step", cfg.m2vcdata)
         bad = []
         if info["tsfixer"]["provenance"] is None and cfg.steps & {"clean-trim", "trim"}:
             bad.append(f"{cfg.tsfixer} is missing, not the pinned commit or not built with CGO_ENABLED=0")
-        if not cgo_free(built) and cfg.steps & {"clean-bits", "bits"}:
+        if not cgo_free(built) and cfg.steps & {"clean-bits", "bits", STEP_PIX}:
             bad.append(f"{cfg.m2vcdata} is missing or not built with CGO_ENABLED=0")
         for b in bad:
             if not cfg.dry_run:
@@ -404,7 +432,7 @@ def build(cfg: Config) -> dict[str, Any]:
     info["tsfixer"]["provenance"] = prov
     src = common.TRAINING / "cmd" / "m2vcdata"
     if not src.is_dir():
-        if cfg.dry_run or not cfg.steps & {"clean-bits", "bits"}:
+        if cfg.dry_run or not cfg.steps & {"clean-bits", "bits", STEP_PIX}:
             log.warning("m2vcdata sources not found at %s; not building it", src)
             return info
         raise StepError(f"m2vcdata sources not found at {src}")
@@ -424,6 +452,18 @@ def build(cfg: Config) -> dict[str, Any]:
             run_to(cfg, ["go", "build", "-trimpath", "-ldflags", ldflags, "-o", str(tmp), "./cmd/m2vcdata"], logfile,
                    [cfg.m2vcdata], common.TRAINING, env)
             log.info("built %s", cfg.m2vcdata)
+    # m2vcrun (used by goval, predvalues and realdamage) is rebuilt alongside
+    # m2vcdata, so that a binary older than the sources is never left in DATA/bin.
+    m2vcrun = cfg.m2vcdata.with_name("m2vcrun")
+    have_run = _mtime(m2vcrun)
+    if cfg.force or have_run is None or have_run < newest or not cgo_free(go_build_info(m2vcrun)):
+        if cfg.dry_run:
+            log.info("[dry-run] build m2vcrun: go build -o %s ./cmd/m2vcrun (cwd %s)", m2vcrun, common.TRAINING)
+        else:
+            tmp = _partial(m2vcrun)
+            run_to(cfg, ["go", "build", "-trimpath", "-o", str(tmp), "./cmd/m2vcrun"], logfile, [m2vcrun],
+                   common.TRAINING, env)
+            log.info("built %s", m2vcrun)
     info["m2vcdata"] = m2vcdata_info(cfg, tree)
     built = info["m2vcdata"]["build"]
     if built and not cgo_free(built) and not cfg.dry_run:
@@ -515,6 +555,84 @@ def realisation_chain(cfg: Config, rec_id: str, rec_path: Path, k: int) -> dict[
     s.run("bits", [bits], [trim, lab], lambda: _bits(cfg, rec_id, f"bits-r{k}", trim, bits, lab),
           f"m2vcdata -values {lab.name} -values-key {VALUES_KEY} -> {bits}",
           lambda: bits_current(bits, (BITS_SCHEMA,), VALUES_KEY, features.SCHEMA))
+    return s.status
+
+
+# --- pixel features (model B) -------------------------------------------------------
+
+
+def pix_current(path: Path) -> bool:
+    """pix_current reports whether a pix.npz has the layout, pixel and feature schemas that training expects."""
+    try:
+        meta = features.bits_meta(path)
+        frames.check_pix_meta(meta)
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile, frames.FramesError):
+        return False
+    return True
+
+
+def check_pix_rows(pix: Path, bits: Path) -> dict[str, Any]:
+    """check_pix_rows raises StepError unless pix.npz has the rows of bits.npz (pts and decode_index); returns counts."""
+    with zipfile.ZipFile(pix) as zp, zipfile.ZipFile(bits) as zb:
+        def load(z: zipfile.ZipFile, name: str) -> np.ndarray:
+            with z.open(f"{name}.npy") as f:
+                return np.lib.format.read_array(f)
+
+        same = all(np.array_equal(load(zp, c), load(zb, c)) for c in ("pts", "decode_index"))
+        ok, has = load(zp, "b_ok").astype(bool), load(zp, "has_frame").astype(bool)
+        displayed = load(zb, "displayed").astype(bool)
+    if not same:
+        raise StepError(f"{pix}: its pictures differ from those of {bits}")
+    return {"pictures": int(ok.size), "b_ok": int(ok.sum()), "with_frame": int(has.sum()),
+            "displayed": int(displayed.sum()), "displayed_without_frame": int((displayed & ~has).sum())}
+
+
+def check_pix_frames(pix: Path, st: frames.WriteStats) -> None:
+    """check_pix_frames raises StepError unless m2vcdata read every frame that was written to it."""
+    if st.closed_early:
+        raise StepError(f"{pix}: m2vcdata closed its input after {st.frames} frames")
+    read = ((features.bits_meta(pix).get("counts") or {}).get("frames") or {}).get("read")
+    if read != st.frames:
+        raise StepError(f"{pix}: m2vcdata read {read} frames, {st.frames} were written")
+
+
+def _pix(cfg: Config, rec_id: str, k: int, trim: Path, out: Path, bits: Path) -> None:
+    """_pix decodes trim.ts into m2vcdata -frames, checks that every frame was read and that the rows are those of
+    bits.npz, and renames pix.npz into place."""
+    tmp = _partial(out)
+    logfile = _step_log(cfg, rec_id, f"pix-r{k}")
+    logfile.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [str(cfg.m2vcdata), "-i", str(trim), "-frames", "-", "-pix", str(tmp), "-bands", str(cfg.pix_bands)]
+    try:
+        with open(logfile, "a") as f:
+            f.write(f"\n$ {frames.__name__} {trim} | {' '.join(cmd)}  {time.strftime('%Y-%m-%dT%H:%M:%S')}\n")
+            f.flush()
+            try:
+                st = frames.pipe_frames(trim, cmd, stdout=f, stderr=subprocess.STDOUT)
+            except frames.FramesError as e:
+                raise StepError(f"{e}; see {logfile}") from e
+            f.write(f"frames: {json.dumps(asdict(st))}\n")
+            check_pix_frames(tmp, st)
+            f.write(f"rows of bits.npz: {json.dumps(check_pix_rows(tmp, bits))}\n")
+        os.replace(tmp, out)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def pix_chain(cfg: Config, rec_id: str, k: int) -> dict[str, str]:
+    """pix_chain runs the pix step of realisation k, unless its pix.npz was deleted after the cache stored it."""
+    r = common.realisation_dir(rec_id, k, cfg.data)
+    trim, bits, out = r / "trim.ts", r / "bits.npz", r / PIX_FILE
+    s = Steps(cfg, rec_id, f"{rec_id}/r{k}")
+    if STEP_PIX in cfg.steps and not cfg.force and not out.exists():
+        from . import cache
+
+        if cache.pix_stale_reason(rec_id, k, cfg.data) is None:
+            s.status[STEP_PIX] = "cached"
+            return s.status
+    s.run(STEP_PIX, [out], [trim, bits, *CODE_FRAMES], lambda: _pix(cfg, rec_id, k, trim, out, bits),
+          f"{frames.__name__} {trim.name} | m2vcdata -frames - -pix {out.name} -bands {cfg.pix_bands}",
+          lambda: pix_current(out))
     return s.status
 
 
@@ -716,6 +834,8 @@ def _task(cfg: Config, kind: str, rec_id: str, rec_path: Path, k: int | None) ->
             res["status"] = realisation_chain(cfg, rec_id, rec_path, k)
         elif kind == "check":
             res["check"] = check_one(cfg, rec_id, k)
+        elif kind == "pix":
+            res["status"] = pix_chain(cfg, rec_id, k)
     except Exception as e:  # noqa: BLE001 - reported to the main process
         log.exception("%s %s r%s failed", kind, rec_id, k)
         res["error"] = f"{type(e).__name__}: {e}"
@@ -837,20 +957,104 @@ def selftest() -> None:
             np.savez_compressed(path, meta=common.meta_array(meta))
             assert bits_current(path, schemas, key, fschema) == want, (meta, schemas, key, fschema)
         assert not bits_current(Path(tmp) / "none.npz", (2,), None)
+    selftest_pix()
     assert parse_version('{"tool": "m2vcdata", "go_sources": "0123abcd"}') == "0123abcd"
     assert parse_version('{"go_sources": ""}') is None and parse_version("usage") is None
     assert parse_version("[]") is None and binary_digest(Path("/nonexistent/m2vcdata")) is None
-    print("pipeline selftest: 5 checks passed")
+    print("pipeline selftest: 6 checks passed")
+
+
+def selftest_pix() -> None:
+    """selftest_pix checks the pix step's schema test, row check and dry run on synthetic files."""
+    good = {"pix_schema": features.PIX_SCHEMA, "pixel_schema": features.PIXEL_SCHEMA,
+            "feature_schema_b": features.SCHEMA_B, "channels": list(features.PIX_CHANNEL_NAMES),
+            "scalars": list(features.PIX_SCALAR_NAMES)}
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        for i, (change, want) in enumerate((({}, True), ({"pix_schema": 2}, False), ({"pixel_schema": 0}, False),
+                                            ({"feature_schema_b": 1}, False), ({"channels": ["b_max"]}, False))):
+            path = d / f"pix{i}.npz"
+            np.savez(path, meta=common.meta_array({**good, **change}))
+            assert pix_current(path) == want, change
+        assert not pix_current(d / "none.npz")
+        pts = np.array([5, 9, 9, 12], np.int64)
+        dec = np.arange(4, dtype=np.int32)
+        bits, pix = d / "bits.npz", d / "pix.npz"
+        np.savez(bits, pts=pts, decode_index=dec, displayed=np.array([1, 1, 0, 1], bool))
+        np.savez(pix, pts=pts, decode_index=dec, b_ok=np.array([1, 0, 0, 0], bool),
+                 has_frame=np.array([1, 1, 0, 0], bool))
+        assert check_pix_rows(pix, bits) == {"pictures": 4, "b_ok": 1, "with_frame": 2, "displayed": 3,
+                                             "displayed_without_frame": 1}
+        np.savez(pix, pts=pts, decode_index=dec + 1, b_ok=np.zeros(4, bool), has_frame=np.zeros(4, bool))
+        try:
+            check_pix_rows(pix, bits)
+        except StepError:
+            pass
+        else:
+            raise AssertionError("pix.npz of other pictures accepted")
+        # Dry run: stale without pix.npz, fresh with a current one newer than trim.ts.
+        # Every frame written must have been read.
+        st = frames.WriteStats(frames=7)
+        np.savez(pix, meta=common.meta_array({"counts": {"frames": {"read": 7}}}))
+        check_pix_frames(pix, st)
+        for bad_stats, bad_meta in ((frames.WriteStats(frames=8), {"counts": {"frames": {"read": 7}}}),
+                                    (frames.WriteStats(frames=7, closed_early=True), {"counts": {"frames": {"read": 7}}}),
+                                    (st, {})):
+            np.savez(pix, meta=common.meta_array(bad_meta))
+            try:
+                check_pix_frames(pix, bad_stats)
+            except StepError:
+                continue
+            raise AssertionError(f"frames not all read accepted: {bad_stats}, {bad_meta}")
+        # Dry run: stale without pix.npz, fresh with a current one newer than trim.ts and bits.npz.
+        rd = common.realisation_dir("synthetic", 0, d)
+        rd.mkdir(parents=True)
+        (rd / "trim.ts").write_bytes(b"")
+        os.utime(rd / "trim.ts", (1, 1))
+        cfg = Config(data=d, steps=frozenset({STEP_PIX}), dry_run=True)
+        assert pix_chain(cfg, "synthetic", 0) == {STEP_PIX: "would run"}
+        np.savez(rd / PIX_FILE, meta=common.meta_array(good))
+        assert pix_chain(cfg, "synthetic", 0) == {STEP_PIX: "fresh"}
+        # A newer bits.npz makes it stale.
+        np.savez(rd / "bits.npz", pts=pts)
+        os.utime(rd / "bits.npz", (4 * 10**9, 4 * 10**9))
+        assert pix_chain(cfg, "synthetic", 0) == {STEP_PIX: "would run"}
+        os.utime(rd / "bits.npz", (1, 1))
+        assert pix_chain(cfg, "synthetic", 0) == {STEP_PIX: "fresh"}
+        np.savez(rd / PIX_FILE, meta=common.meta_array({**good, "pix_schema": 0}))
+        assert pix_chain(cfg, "synthetic", 0) == {STEP_PIX: "would run"}
+        assert pix_chain(Config(data=d, steps=frozenset()), "synthetic", 0) == {STEP_PIX: "not selected"}
+    # A pix.npz deleted after the cache stored it is not recomputed while the cache entry is current.
+    from . import cache
+
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        cache.write_synthetic(d, "synthetic", 0, n=12)
+        cache.build_one("synthetic", 0, d, budget_gb=1, reserve_gb=0)
+        rd = common.realisation_dir("synthetic", 0, d)
+        with np.load(rd / "bits.npz") as z:
+            cols = {key: z[key] for key in z.files}
+        cache.write_synthetic_pix(d, "synthetic", 0, cols)
+        cfg = Config(data=d, steps=frozenset({STEP_PIX}), dry_run=True)
+        assert pix_chain(cfg, "synthetic", 0) != {STEP_PIX: "cached"}
+        cache.add_pix("synthetic", 0, d, budget_gb=1, reserve_gb=0, delete_source=True)
+        assert not (rd / PIX_FILE).exists()
+        assert pix_chain(cfg, "synthetic", 0) == {STEP_PIX: "cached"}
+        assert pix_chain(Config(data=d, steps=frozenset({STEP_PIX}), dry_run=True, force=True), "synthetic", 0) == {
+            STEP_PIX: "would run"}
+    assert STEP_PIX in ALL_STEPS and STEP_PIX not in DEFAULT_STEPS
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the m2vconceal stage-2 data pipeline (idempotent).")
     parser.add_argument("--data", type=Path, default=None, help="data directory (default $M2VCONCEAL_DATA or ~/tmp/m2vconceal-data)")
     parser.add_argument("--only", action="append", default=[], help="rec_id to process (repeatable or comma-separated)")
-    parser.add_argument("--steps", default=",".join(ALL_STEPS), help=f"comma-separated subset of {','.join(ALL_STEPS)}")
+    parser.add_argument("--steps", default=",".join(DEFAULT_STEPS),
+                        help=f"comma-separated subset of {','.join(ALL_STEPS)} (default: all but {STEP_PIX})")
     parser.add_argument("--roles", default=",".join(registry.TRAINING_ROLES), help="recording roles to process")
     parser.add_argument("--realisations", type=int, default=registry.REALISATIONS, help="realisations per recording")
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help="worker processes (default %(default)s)")
+    parser.add_argument("--pix-bands", type=int, default=1, help="row bands of m2vcdata in the pix step (default 1)")
     parser.add_argument("--keep-damaged", action="store_true", help="keep damaged.ts after trimming")
     parser.add_argument("--dry-run", action="store_true", help="show what would run; write nothing")
     parser.add_argument("--force", action="store_true", help="rerun the selected steps even if outputs are fresh")
@@ -869,12 +1073,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"unknown steps {sorted(unknown)}")
     if args.realisations < 0:
         parser.error("--realisations must be >= 0")
+    if args.pix_bands < 1:
+        parser.error("--pix-bands must be >= 1")
     run_log = None
     if not args.dry_run:
         run_log = common.logs_dir(data) / f"pipeline-{time.strftime('%Y%m%d-%H%M%S')}.log"
     common.setup_logging(run_log)
     cfg = Config(data=data, steps=steps, dry_run=args.dry_run, keep_damaged=args.keep_damaged, force=args.force,
-                 realisations=args.realisations, run_log=run_log)
+                 realisations=args.realisations, run_log=run_log, pix_bands=args.pix_bands)
     log.info("data %s, steps %s%s", data, ",".join(s for s in ALL_STEPS if s in steps), " (dry run)" if cfg.dry_run else "")
     common.check_versions()
 
@@ -916,6 +1122,9 @@ def main(argv: list[str] | None = None) -> int:
     if STEP_CHECK in steps:
         checks = [("check", rec_id, p, k) for rec_id, p in recs for k in (None, *range(cfg.realisations))]
         results += _run_tasks(cfg, checks, args.workers)
+    if STEP_PIX in steps:
+        pix = [("pix", rec_id, p, k) for rec_id, p in recs for k in range(cfg.realisations)]
+        results += _run_tasks(cfg, pix, min(args.workers, PIX_WORKERS))
     for res in results:
         if "error" in res:
             errors.append(f"{res['kind']} {res['rec_id']} r{res['k']}: {res['error']}")
@@ -941,7 +1150,7 @@ def main(argv: list[str] | None = None) -> int:
     for res in results:
         e = recm.setdefault(res["rec_id"], {})
         key = "clean" if res["k"] is None else f"r{res['k']}"
-        if res["kind"] in ("clean", "real"):
+        if res["kind"] in ("clean", "real", "pix"):
             # Keep the record of the last real run of a step when it is now fresh.
             prev = e.setdefault("steps", {}).get(key) or {}
             status = dict(prev.get("status") or {})
