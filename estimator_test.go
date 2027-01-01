@@ -228,8 +228,9 @@ type step struct {
 	lost, reach []int
 }
 
-// run passes the steps to e and returns the results of the pictures.
-func run(t *testing.T, e *m2vconceal.Estimator, width int, height int, steps []step) (results []m2vconceal.Result) {
+// run passes the steps to e and returns the results of the pictures. With
+// intact, pictures without lost rows go to EstimateIntact.
+func run(t *testing.T, e *m2vconceal.Estimator, width int, height int, steps []step, intact bool) (results []m2vconceal.Result) {
 	t.Helper()
 	for i, s := range steps {
 		switch {
@@ -244,20 +245,29 @@ func run(t *testing.T, e *m2vconceal.Estimator, width int, height int, steps []s
 			e.Skip(pts, dts, s.anchor)
 			continue
 		}
-		r, err := e.Estimate(s.shot.picture(width, height))
+		estimate := e.Estimate
+		if intact && len(s.shot.lost) == 0 {
+			estimate = e.EstimateIntact
+		}
+		r, err := estimate(s.shot.picture(width, height))
 		require.NoError(t, err, "step %d", i)
 		assert.Equal(t, s.index, r.Index, "step %d", i)
 		assert.Equal(t, s.shot.t, r.CodingType, "step %d", i)
 		assert.Equal(t, s.shot.frame, r.TemporalReference, "step %d", i)
 		assert.Equal(t, base+int64(s.shot.frame)*period, r.PTS, "step %d", i)
 		assert.Equal(t, s.displayed, r.Displayed, "step %d", i)
+		// The maps have values exactly if the picture has damage.
+		n := 0
+		if len(s.lost)+len(s.reach) > 0 {
+			n = width * height
+		}
 		for _, m := range []m2vconceal.Map{r.Visible, r.Lost, r.Reach} {
 			assert.Equal(t, width, m.Width)
 			assert.Equal(t, height, m.Height)
-			assert.Len(t, m.Values, width*height)
+			assert.Len(t, m.Values, n, "step %d", i)
 		}
-		assert.Equal(t, rows(width, height, s.lost...), r.Lost.Values, "lost of step %d", i)
-		assert.Equal(t, rows(width, height, s.reach...), r.Reach.Values, "reach of step %d", i)
+		assert.Equal(t, rows(width, height, s.lost...), dense(r.Lost), "lost of step %d", i)
+		assert.Equal(t, rows(width, height, s.reach...), dense(r.Reach), "reach of step %d", i)
 		for j, v := range r.Visible.Values {
 			if r.Reach.Values[j] == 0 {
 				assert.Zero(t, v, "visible outside reach, step %d, macroblock %d", i, j)
@@ -267,6 +277,19 @@ func run(t *testing.T, e *m2vconceal.Estimator, width int, height int, steps []s
 			assert.Less(t, v, float32(1), "step %d, macroblock %d", i, j)
 		}
 		results = append(results, r)
+	}
+	return
+}
+
+// drift predicts the macroblocks forward with small vectors of frame and
+// field prediction, and codes some intra.
+func drift(column int, row int) (m mb) {
+	m = frame(mv(int16(column%3-1), int16(row%2)), nil)
+	switch {
+	case column%5 == 1:
+		m = field(*mv(1, 0), 1, *mv(-1, 0), 0)
+	case column%5 == 3:
+		m = intra
 	}
 	return
 }
@@ -294,6 +317,14 @@ func TestEstimate_Sequences(t *testing.T) {
 	p6Down.mb = down
 	p3Lost := p3
 	p3Lost.lost = []int{3}
+	p3Moving := p3
+	p3Moving.mb = drift
+	b1Moving := b1
+	b1Moving.mb = drift
+	p6Lost := p6
+	p6Lost.lost = []int{2}
+	p6Lost.mb = drift
+	i9Lost := shot{t: m2vsyntax.PictureI, frame: 9, dts: 6, lost: []int{1}}
 	testcases := []struct {
 		name  string
 		steps []step
@@ -306,6 +337,25 @@ func TestEstimate_Sequences(t *testing.T) {
 				{shot: b1, index: 2, displayed: true, reach: []int{1}},
 				{shot: b2, index: 3, displayed: true, reach: []int{1}},
 				{shot: p6Down, index: 4, displayed: true, reach: []int{0}},
+			},
+		},
+		{
+			name: "damage after intact pictures is concealed from them",
+			steps: []step{
+				{shot: i0, index: 0, displayed: true},
+				{shot: p3Moving, index: 1, displayed: true},
+				{shot: b1Moving, index: 2, displayed: true},
+				{shot: p6Lost, index: 3, displayed: true, lost: []int{2}, reach: []int{2}},
+				{shot: shot{t: m2vsyntax.PictureB, frame: 4, dts: -1, lost: []int{0}}, index: 4, displayed: true, lost: []int{0}, reach: []int{0, 2}},
+				{shot: i9Lost, index: 5, displayed: true, lost: []int{1}, reach: []int{1}},
+			},
+		},
+		{
+			name: "I after an intact P takes its activity",
+			steps: []step{
+				{shot: i0, index: 0, displayed: true},
+				{shot: p3Moving, index: 1, displayed: true},
+				{shot: shot{t: m2vsyntax.PictureI, frame: 6, dts: 3, lost: []int{1, 2}}, index: 2, displayed: true, lost: []int{1, 2}, reach: []int{1, 2}},
 			},
 		},
 		{
@@ -388,7 +438,11 @@ func TestEstimate_Sequences(t *testing.T) {
 			t.Run(tc.name+"/"+strconv.Itoa(m.channels), func(t *testing.T) {
 				t.Parallel()
 
-				run(t, m.estimator(), width, height, tc.steps)
+				thorough := m.estimator()
+				m2vconceal.SetThorough(thorough, true)
+				want := run(t, thorough, width, height, tc.steps, false)
+				assert.Equal(t, want, run(t, m.estimator(), width, height, tc.steps, false), "quiet path")
+				assert.Equal(t, want, run(t, m.estimator(), width, height, tc.steps, true), "EstimateIntact")
 			})
 		}
 	}
@@ -432,22 +486,36 @@ func TestEstimate_Errors(t *testing.T) {
 		{name: "176 rows", picture: change(func(p *m2vconceal.Picture) { p.MBHeight = 176 }), unsupported: true},
 	}
 	for _, tc := range testcases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+		for _, intact := range []bool{false, true} {
+			t.Run(tc.name+"/intact="+strconv.FormatBool(intact), func(t *testing.T) {
+				t.Parallel()
 
-			e := plain.estimator()
-			r, err := e.Estimate(tc.picture)
-			assert.Equal(t, tc.invalid, errors.Is(err, m2vconceal.ErrInvalidPicture), "%v", err)
-			assert.Equal(t, tc.unsupported, errors.Is(err, m2vconceal.ErrUnsupported), "%v", err)
-			assert.Equal(t, m2vconceal.Result{}, r)
-			// The Estimator is unchanged: the next picture is the first, and
-			// a B picture in front of a reference picture is still not
-			// displayed.
-			r, err = e.Estimate(shot{t: m2vsyntax.PictureB, frame: 1, dts: -1}.picture(5, 4))
-			require.NoError(t, err)
-			assert.Equal(t, 0, r.Index)
-			assert.False(t, r.Displayed)
-		})
+				e := plain.estimator()
+				estimate := e.Estimate
+				if intact {
+					// After an I picture, so that EstimateIntact would take
+					// the picture without parsing it.
+					estimate = e.EstimateIntact
+					_, err := e.Estimate(shot{t: m2vsyntax.PictureI, frame: 0, dts: -1}.picture(5, 4))
+					require.NoError(t, err)
+				}
+				r, err := estimate(tc.picture)
+				assert.Equal(t, tc.invalid, errors.Is(err, m2vconceal.ErrInvalidPicture), "%v", err)
+				assert.Equal(t, tc.unsupported, errors.Is(err, m2vconceal.ErrUnsupported), "%v", err)
+				assert.Equal(t, m2vconceal.Result{}, r)
+				// The Estimator is unchanged: the next picture gets the next
+				// index, and a B picture in front of a reference picture is
+				// still not displayed.
+				r, err = e.Estimate(shot{t: m2vsyntax.PictureB, frame: 1, dts: -1}.picture(5, 4))
+				require.NoError(t, err)
+				index := 0
+				if intact {
+					index = 1
+				}
+				assert.Equal(t, index, r.Index)
+				assert.False(t, r.Displayed)
+			})
+		}
 	}
 }
 
@@ -476,8 +544,8 @@ func TestEstimate_Accepted(t *testing.T) {
 			tc.change(p)
 			r, err := plain.estimator().Estimate(p)
 			require.NoError(t, err)
-			assert.Equal(t, rows(5, 4, tc.lost...), r.Lost.Values)
-			assert.Equal(t, rows(5, 4, tc.lost...), r.Reach.Values)
+			assert.Equal(t, rows(5, 4, tc.lost...), dense(r.Lost))
+			assert.Equal(t, rows(5, 4, tc.lost...), dense(r.Reach))
 		})
 	}
 }

@@ -140,6 +140,15 @@ type slot struct {
 	// known reports that its damage is known. An unknown slot counts as
 	// damaged everywhere.
 	known bool
+	// clean reports that the damage reaches none of its macroblocks and
+	// that all its values are 0, so that a picture predicted from it
+	// alone is undamaged (see Quiet).
+	clean bool
+	// wrong reports that its content is not what the stream coded for
+	// it: the caller replaced the picture by a copy of the reference
+	// picture before it (Repair with RepairFreeze). Predictions from it
+	// are misreferenced, as from a reference picture that was lost.
+	wrong bool
 	// fresh reports that no reference picture was decoded into it since New.
 	fresh bool
 	// pts and dts are its time stamps, -1 if unknown.
@@ -166,6 +175,10 @@ type slot struct {
 	// reports that it holds the frame of the picture.
 	frame    *pixel.Frame
 	hasFrame bool
+	// deferred, if not nil, holds the slices of a picture that StepDeferred
+	// stored without parsing them: motion, intra and lost are not filled in
+	// yet (see resolve).
+	deferred *Deferred
 }
 
 // usable reports whether the damage of the slot is known for a picture of
@@ -194,6 +207,8 @@ type Tracker struct {
 	// anchors holds the frames of the anchors A1 and A2 of the picture last
 	// stepped (Frames), nil where there is none.
 	anchors [2]*pixel.Frame
+	// scratch receives the grids of deferred pictures (resolve).
+	scratch grid.Grid
 }
 
 // New creates a Tracker that has not seen a reference picture yet.
@@ -329,6 +344,7 @@ func (t *Tracker) SetFrame(f *pixel.Frame) (ok bool) {
 // about it. An I or P picture that is displayed becomes the newer reference
 // picture.
 func (t *Tracker) Step(p Picture) (o Output) {
+	t.resolve()
 	g := p.Grid
 	n := g.Width * g.Height
 	o = Output{
@@ -356,7 +372,7 @@ func (t *Tracker) Step(p Picture) (o Output) {
 	switch p.CodingType {
 	case m2vsyntax.PictureP:
 		refs[m2vsyntax.Forward] = &t.newer
-		o.Misref[m2vsyntax.Forward] = t.misrefP(p, g)
+		o.Misref[m2vsyntax.Forward] = t.misrefP(p, g.Width, g.Height)
 	case m2vsyntax.PictureB:
 		if t.older.fresh && !t.older.known {
 			// FFmpeg drops a B picture if it has decoded no reference
@@ -364,7 +380,7 @@ func (t *Tracker) Step(p Picture) (o Output) {
 			return
 		}
 		refs = [2]*slot{&t.older, &t.newer}
-		o.Misref = t.misrefB(p, g)
+		o.Misref = t.misrefB(p, g.Width, g.Height)
 	}
 	o.Displayed = true
 	for s, ref := range refs {
@@ -392,7 +408,7 @@ func (t *Tracker) Step(p Picture) (o Output) {
 		}
 	}
 	if p.CodingType == m2vsyntax.PictureI || p.CodingType == m2vsyntax.PictureP {
-		t.store(p, o)
+		t.store(p, g.Width, g.Height, g.MBs, &o)
 	}
 	return
 }
@@ -410,6 +426,12 @@ func (t *Tracker) SetValues(values []float32) (ok bool) {
 		return
 	}
 	copy(t.newer.value, values)
+	for _, v := range values {
+		if v != 0 {
+			t.newer.clean = false
+			break
+		}
+	}
 	ok = true
 	return
 }
@@ -500,8 +522,8 @@ func abs(v int) (m int) {
 // picture. The decoding time stamp of a reference picture of a stream with
 // B pictures is the presentation time stamp of the reference picture
 // before it.
-func (t *Tracker) misrefP(p Picture, g *grid.Grid) (wrong bool) {
-	wrong = !t.newer.usable(g.Width, g.Height) || reordered(p.PTS, p.DTS) && differ(p.DTS, t.newer.pts)
+func (t *Tracker) misrefP(p Picture, width int, height int) (wrong bool) {
+	wrong = !t.newer.usable(width, height) || t.newer.wrong || reordered(p.PTS, p.DTS) && differ(p.DTS, t.newer.pts)
 	return
 }
 
@@ -522,11 +544,11 @@ func (t *Tracker) misrefP(p Picture, g *grid.Grid) (wrong bool) {
 // time of I2, so it is predicted from the wrong reference picture. B6 and B7
 // lie between I2 and P8, but P8 was decoded at 5 and not at 2, so their
 // forward reference is wrong; their backward one, P8, is right.
-func (t *Tracker) misrefB(p Picture, g *grid.Grid) (wrong [2]bool) {
+func (t *Tracker) misrefB(p Picture, width int, height int) (wrong [2]bool) {
 	older, newer := &t.older, &t.newer
 	after := notBefore(p.PTS, newer.pts)
-	wrong[m2vsyntax.Backward] = !newer.usable(g.Width, g.Height) || after || notAfter(p.PTS, newer.dts)
-	wrong[m2vsyntax.Forward] = !older.usable(g.Width, g.Height) || after ||
+	wrong[m2vsyntax.Backward] = !newer.usable(width, height) || newer.wrong || after || notAfter(p.PTS, newer.dts)
+	wrong[m2vsyntax.Forward] = !older.usable(width, height) || older.wrong || after ||
 		reordered(newer.pts, newer.dts) && differ(newer.dts, older.pts) || notAfter(p.PTS, older.pts)
 	return
 }
@@ -534,34 +556,58 @@ func (t *Tracker) misrefB(p Picture, g *grid.Grid) (wrong [2]bool) {
 // store makes the picture the newer reference picture, reusing the buffers of
 // the older one that is dropped, except for its frame (see Tracker.spare).
 // Its values are its reach as 0 or 1 until SetValues sets them, and it has
-// no frame until SetFrame.
-func (t *Tracker) store(p Picture, o Output) {
+// no frame until SetFrame. width and height are its size in macroblocks,
+// mbs its macroblocks (none for a deferred picture, whose motion, intra
+// and lost stay 0 until resolve), and o its output, or nil for a quiet
+// picture (StepQuiet, StepDeferred), which the damage does not reach at
+// all.
+func (t *Tracker) store(p Picture, width int, height int, mbs []grid.MB, o *Output) {
 	dropped := t.older
 	t.older = t.newer
-	mbs := p.Grid.MBs
+	n := width * height
 	s := slot{
 		known:  true,
+		clean:  true,
 		pts:    p.PTS,
 		dts:    p.DTS,
-		width:  p.Grid.Width,
-		height: p.Grid.Height,
-		reach:  append(dropped.reach[:0], o.Reach...),
-		frac:   append(dropped.frac[:0], o.Frac...),
-		score:  append(dropped.score[:0], o.Score...),
-		motion: dropped.motion[:0],
-		intra:  dropped.intra[:0],
-		lost:   dropped.lost[:0],
-		value:  dropped.value[:0],
+		width:  width,
+		height: height,
+		reach:  resize(dropped.reach, n),
+		frac:   resize(dropped.frac, n),
+		score:  resize(dropped.score, n),
+		motion: resize(dropped.motion, n),
+		intra:  resize(dropped.intra, n),
+		lost:   resize(dropped.lost, n),
+		value:  resize(dropped.value, n),
 		frame:  t.take(&dropped),
 	}
+	if o != nil {
+		copy(s.reach, o.Reach)
+		copy(s.frac, o.Frac)
+		copy(s.score, o.Score)
+	}
 	for i := range mbs {
-		s.motion = append(s.motion, motion(&mbs[i]))
-		s.intra = append(s.intra, mbs[i].Intra)
-		s.lost = append(s.lost, mbs[i].Lost)
-		s.value = append(s.value, flag(o.Reach[i]))
+		s.motion[i] = motion(&mbs[i])
+		s.intra[i] = mbs[i].Intra
+		s.lost[i] = mbs[i].Lost
+	}
+	for i := range n {
+		s.value[i] = flag(s.reach[i])
+		s.clean = s.clean && !s.reach[i]
 	}
 	t.newer = s
 	t.stored = true
+}
+
+// resize returns s with length n and all elements zero, reallocated if its
+// capacity is smaller.
+func resize[T any](s []T, n int) (out []T) {
+	if cap(s) < n {
+		s = make([]T, n)
+	}
+	out = s[:n]
+	clear(out)
+	return
 }
 
 // effect is what the damage of the reference pictures does to a macroblock.

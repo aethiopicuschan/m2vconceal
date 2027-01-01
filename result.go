@@ -3,7 +3,9 @@ package m2vconceal
 import "github.com/aethiopicuschan/m2vsyntax"
 
 // Result is what the Estimator tells about a picture. Its maps are fresh for
-// every picture and belong to the caller.
+// every picture and belong to the caller. For a picture without lost
+// macroblocks and without macroblocks the damage reaches, they have no
+// values (Map.Values is nil): every value is 0.
 type Result struct {
 	// Index is the position of the picture in decode order among the
 	// pictures given to Estimate and Skip since New or the last Reset, from

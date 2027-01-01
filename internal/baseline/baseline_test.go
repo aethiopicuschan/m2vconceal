@@ -320,3 +320,58 @@ func TestAuto_Score(t *testing.T) {
 		})
 	}
 }
+
+func TestAuto_Defer(t *testing.T) {
+	t.Parallel()
+
+	zero, far := mv(0, 0), mv(40, -12)
+	still := frameMB(&zero, nil)
+	fast := frameMB(&far, nil)
+	small, back := mv(2, 2), mv(-2, 0)
+	pGrid := &grid.Grid{Width: 2, Height: 1, MBs: []grid.MB{still, fast}, Intact: 2}
+	iGrid := &grid.Grid{Width: 2, Height: 2, MBs: []grid.MB{intra, intra, lost, lost}, LostRows: 1, Intact: 2}
+	bGrid := &grid.Grid{Width: 2, Height: 1, MBs: []grid.MB{frameMB(&small, &back), still}, Intact: 2}
+	testcases := []struct {
+		name string
+		// deferred is the picture that is deferred, or scored.
+		deferred m2vsyntax.PictureCodingType
+		g        *grid.Grid
+		// calls is the number of calls of the flow function expected.
+		calls int
+	}{
+		{name: "P picture, then an I picture that needs its activity", deferred: m2vsyntax.PictureP, g: pGrid, calls: 1},
+		{name: "I picture", deferred: m2vsyntax.PictureI, g: iGrid},
+	}
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var scored, deferred baseline.Auto
+			scored.Score(&grid.Grid{Width: 2, Height: 1, MBs: []grid.MB{intra, intra}, Intact: 2}, m2vsyntax.PictureI, 0)
+			deferred = scored
+			scored.Score(tc.g, tc.deferred, 3*period)
+			calls := 0
+			deferred.Defer(tc.deferred, 3*period, func() (activity int64, known bool) {
+				calls++
+				activity, known = baseline.Activity(tc.g, tc.deferred, [2]int64{1, 1})
+				return
+			})
+			// A B picture neither needs nor changes the activity.
+			deferred.Defer(m2vsyntax.PictureB, period, nil)
+			for _, p := range []struct {
+				g   *grid.Grid
+				t   m2vsyntax.PictureCodingType
+				pts int64
+			}{
+				{g: bGrid, t: m2vsyntax.PictureB, pts: period},
+				{g: iGrid, t: m2vsyntax.PictureI, pts: 6 * period},
+				{g: bGrid, t: m2vsyntax.PictureB, pts: 4 * period},
+			} {
+				score, activity, known := scored.Score(p.g, p.t, p.pts)
+				dScore, dActivity, dKnown := deferred.Score(p.g, p.t, p.pts)
+				assert.Equal(t, []any{score, activity, known}, []any{dScore, dActivity, dKnown})
+			}
+			assert.Equal(t, tc.calls, calls)
+		})
+	}
+}

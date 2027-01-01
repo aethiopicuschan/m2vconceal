@@ -65,3 +65,94 @@ func BenchmarkEstimate(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkUndamaged measures a picture without damage after undamaged
+// ones: a P picture of 1440x1080 (90 by 68 macroblocks) with frame and
+// field vectors, skipped and intra macroblocks, or a B picture of the same
+// kind in front of it, with the embedded weights. Estimate parses the
+// slices and notes the picture (the quiet path); "thorough" turns the quiet
+// path off, as Estimate worked up to v0.1.0 save for the reuse of its
+// buffers; EstimateIntact takes the picture without parsing it. It reports
+// the time per picture and the projection for 108,000 pictures (an hour at
+// 29.97 frames per second).
+func BenchmarkUndamaged(b *testing.B) {
+	const width, height = 90, 68
+	moving := func(backward bool) func(int, int) mb {
+		return func(column int, row int) (m mb) {
+			var back *m2vsyntax.MotionVector
+			if backward {
+				back = mv(int16(row%3-1), 2)
+			}
+			m = frame(mv(int16(column%9-4), int16(row%5-2)), back)
+			switch {
+			case column%4 == 1 && column < width-1:
+				m = skip
+				if backward {
+					m = frame(mv(0, 0), mv(0, 0))
+				}
+			case column%4 == 2:
+				m = field(*mv(3, -1), 1, *mv(-2, 2), 0)
+			case column%17 == 5:
+				m = intra
+			}
+			return
+		}
+	}
+	// The pictures in decode order, from P3: P3 B1 B2 P6 B4 B5 and so on,
+	// with the time stamps of a stream.
+	picture := func(i int) (p *m2vconceal.Picture) {
+		group, at := i/3, i%3
+		s := shot{t: m2vsyntax.PictureP, frame: 3 * group, dts: 3*group - 3, mb: moving(false)}
+		if at > 0 {
+			s = shot{t: m2vsyntax.PictureB, frame: 3*group - 3 + at, dts: -1, mb: moving(true)}
+		}
+		p = s.picture(width, height)
+		return
+	}
+	const pictures = 30
+	shots := make([]*m2vconceal.Picture, pictures)
+	for i := range shots {
+		shots[i] = picture(i + 4)
+	}
+	i0 := shot{t: m2vsyntax.PictureI, frame: 0, dts: -1}.picture(width, height)
+	p3 := picture(3)
+	for _, variant := range []string{"thorough", "Estimate", "EstimateIntact"} {
+		b.Run(variant, func(b *testing.B) {
+			e, err := m2vconceal.New()
+			if err != nil {
+				b.Fatal(err)
+			}
+			m2vconceal.SetThorough(e, variant == "thorough")
+			estimate := e.Estimate
+			if variant == "EstimateIntact" {
+				estimate = e.EstimateIntact
+			}
+			for _, p := range []*m2vconceal.Picture{i0, p3} {
+				if _, err = e.Estimate(p); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				// The stream starts over at the I picture behind the last
+				// one, as a new group of pictures does.
+				if i%pictures == 0 {
+					e.Reset()
+					for _, p := range []*m2vconceal.Picture{i0, p3} {
+						if _, err = e.Estimate(p); err != nil {
+							b.Fatal(err)
+						}
+					}
+				}
+				if _, err = estimate(shots[i%pictures]); err != nil {
+					b.Fatal(err)
+				}
+				i++
+			}
+			seconds := b.Elapsed().Seconds() / float64(b.N)
+			b.ReportMetric(seconds*1e3, "ms/picture")
+			b.ReportMetric(seconds*108000, "s/108k-pictures")
+		})
+	}
+}

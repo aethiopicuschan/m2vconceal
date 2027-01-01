@@ -36,4 +36,13 @@ var (
 	// model made for other features than those of the package (another
 	// feature schema, or other numbers of input channels and scalars).
 	ErrInvalidWeights = nn.ErrInvalidWeights
+	// ErrRepair reports a call of Repaired that the Estimator cannot apply:
+	// an unknown Repair, or a call that does not follow a call of Estimate,
+	// EstimateFrame or EstimateIntact that made its picture a reference
+	// picture, with no other call that steps the Estimator, and no other
+	// call of Repaired, in between. The Estimator is unchanged.
+	ErrRepair = errors.New("m2vconceal: no reference picture to repair")
+	// ErrCheckpoint reports a Checkpoint that Restore cannot use: nil, or
+	// saved by another Estimator. The Estimator is unchanged.
+	ErrCheckpoint = errors.New("m2vconceal: unusable checkpoint")
 )

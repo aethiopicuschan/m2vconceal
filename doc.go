@@ -47,7 +47,8 @@
 // undamaged stream, after FFmpeg's concealment, exceeds 8. Result.Lost and
 // Result.Reach tell which macroblocks were lost and which the damage can
 // reach at all; Visible is 0 outside Reach. Pictures without damage skip the
-// network.
+// network, and their maps have no values (Map.Values is nil; Map.At and
+// Map.Mask treat them as 0).
 //
 // New uses the weights embedded in the module, or those given with
 // WithWeights. It returns ErrNoModel only if the module is built without the
@@ -71,6 +72,11 @@
 //     is lost if no intact slice that parses covers it, so slices the caller
 //     cut out (as tsfixer's trim mode does) may simply be left out, and the
 //     slices of a stream that was already trimmed are all intact.
+//   - A picture that the caller knows to be intact (all its slices arrived,
+//     none was cut out) may go to EstimateIntact instead. It gives the same
+//     results, but while the damage reaches nothing (Tracking reports
+//     false), it does not parse the picture, which makes a stretch of the
+//     stream without losses cost next to nothing.
 //   - If Estimate returns an error wrapping ErrUnsupported (a field picture,
 //     4:2:2 and so on) or ErrInvalidPicture, the Estimator is unchanged, and
 //     the caller passes the picture to Skip with its time stamps and an
@@ -137,12 +143,67 @@
 //     assessment leaves untouched or cannot assess (whose pictures are not
 //     passed), or after a splice. A new stream, such as the next file,
 //     takes a new Estimator rather than Reset.
+//   - EstimateIntact: the pictures of packets that arrived whole, in place
+//     of Estimate. Tracking tells whether the damage of earlier pictures can
+//     still reach the next one.
+//   - Repaired, Save and Restore: where the caller repairs a reference
+//     picture by other means than trimming (see below).
 //
 // Results are meaningful for streams repaired by cutting damaged slices
 // (tsfixer's trim mode) and decoded by FFmpeg, whose concealment the model
-// was trained on. Other decoders conceal differently, and repairs that
-// rebuild the missing rows (motion vector repair, freezing) change the
-// picture again.
+// was trained on. Other decoders conceal differently.
+//
+// # Other repairs and looking ahead
+//
+// The Estimator assumes that every damaged picture was trimmed and its lost
+// macroblocks concealed by the decoder. A caller that repairs a reference
+// picture in another way (freezing it, or filling its lost macroblocks with
+// copies) tells it with Repaired right after the picture, so that the
+// pictures predicted from it are estimated as predicted from the repaired
+// picture. The result of the repaired picture itself stays the estimate for
+// trimming, which the model knows; the model never saw a repaired picture.
+//
+// A caller that decides how to repair a picture only after estimating the
+// pictures behind it, as tsfixer does, saves a Checkpoint right after the
+// picture, estimates the pictures behind it, and once it has decided,
+// restores the checkpoint, calls Repaired and passes the pictures behind it
+// again:
+//
+//	r, err := e.Estimate(p)          // a damaged reference picture
+//	c := e.Save()
+//	for _, q := range behind {       // look ahead, as if p were trimmed
+//		e.Estimate(q)
+//	}
+//	if repair != m2vconceal.RepairTrim {
+//		e.Restore(c)
+//		e.Repaired(repair)
+//		for _, q := range behind {   // the same pictures, the same calls
+//			e.Estimate(q)
+//		}
+//	}
+//
+// Pictures that the caller replaces anyway (tsfixer replaces every picture
+// behind a frozen reference picture up to the next intact I picture) need
+// not be passed again for their estimates, but they are passed, in order,
+// so that the Estimator follows the stream.
+//
+// # Limits
+//
+// Model A sees only the bitstream. Where FFmpeg's concealment depends on the
+// pixels, it cannot tell what FFmpeg does. This matters most for an I picture
+// that lost much of its area: FFmpeg conceals it from the reference picture
+// before it if the intact part of the I picture looks like that picture, and
+// from the pixels around the lost macroblocks otherwise, after a change of
+// the scene or in strong motion, which leaves grey areas and streaks. Model
+// A estimates such a picture as concealed from the reference picture, so an
+// estimate of no visible damage for an I picture that lost more than half of
+// its macroblocks is not reliable. On the recordings held out in training
+// (with injected losses), of the I pictures that model A estimated to show
+// no visibly broken macroblock, 6 of 120 that had lost more than half of
+// their macroblocks were broken in more than 5 % of them, against 22 of
+// 1817 that had lost at most half. The training data hold many such
+// pictures; what model A lacks is the pixels. Model B, which sees the
+// decoded frame, was wrong for 1 of 110 and 4 of 1419 of them.
 //
 // # Decoded frames (model B)
 //

@@ -547,9 +547,9 @@ func (s *session) visit(p *extract.Picture) (err error) {
 	switch {
 	case r.Displayed != o.Displayed:
 		err = fmt.Errorf("picture %d: displayed %v, m2vcdata %v", p.DecodeIndex, r.Displayed, o.Displayed)
-	case !equal(r.Lost.Values, o.Lost):
+	case !equal(r.Lost, o.Lost):
 		err = fmt.Errorf("picture %d: lost macroblocks differ", p.DecodeIndex)
-	case !equal(r.Reach.Values, o.Reach):
+	case !equal(r.Reach, o.Reach):
 		err = fmt.Errorf("picture %d: reach differs", p.DecodeIndex)
 	case (r.Model == m2vconceal.ModelB) != (s.pairer != nil && o.Displayed && pixel.Ready(p.Frame, p.Anchors[0], p.Anchors[1], p.Grid.Width, p.Grid.Height)):
 		err = fmt.Errorf("picture %d: model %v, but m2vcdata has frames for model B: %v", p.DecodeIndex, r.Model, r.Model == m2vconceal.ModelA)
@@ -565,7 +565,11 @@ func (s *session) visit(p *extract.Picture) (err error) {
 		}
 	}
 	s.halves = s.halves[:0]
-	for _, v := range r.Visible.Values {
+	for i := range r.Visible.Width * r.Visible.Height {
+		v := float32(0)
+		if r.Visible.Values != nil {
+			v = r.Visible.Values[i]
+		}
 		s.halves = append(s.halves, npz.NewFloat16(v))
 	}
 	if _, err = s.visible.Write(npz.Append(nil, s.halves...)); err != nil {
@@ -583,15 +587,19 @@ func (s *session) visit(p *extract.Picture) (err error) {
 }
 
 // equal reports whether the map values are 1 where flags are set and 0
-// elsewhere.
-func equal(values []float32, flags []bool) (ok bool) {
-	ok = len(values) == len(flags)
-	for i := 0; ok && i < len(values); i++ {
-		want := float32(0)
+// elsewhere. A map without values (a picture without damage) is 0
+// everywhere.
+func equal(m m2vconceal.Map, flags []bool) (ok bool) {
+	ok = m.Width*m.Height == len(flags) && (m.Values == nil || len(m.Values) == len(flags))
+	for i := 0; ok && i < len(flags); i++ {
+		want, got := float32(0), float32(0)
 		if flags[i] {
 			want = 1
 		}
-		ok = values[i] == want
+		if m.Values != nil {
+			got = m.Values[i]
+		}
+		ok = got == want
 	}
 	return
 }

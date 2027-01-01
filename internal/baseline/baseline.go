@@ -69,6 +69,9 @@ type Auto struct {
 	// hasFlow reports that the latest reference picture is a P picture, so
 	// that flow and flowKnown are meaningful.
 	hasFlow bool
+	// deferred, if not nil, computes flow and flowKnown, which Defer left
+	// open.
+	deferred func() (activity int64, known bool)
 }
 
 // Reset forgets the reference pictures, as freezeStrategy.reset does
@@ -96,6 +99,7 @@ func (a *Auto) Reset() {
 func (a *Auto) Score(g *grid.Grid, t m2vsyntax.PictureCodingType, pts int64) (score float32, activity int64, known bool) {
 	if t == m2vsyntax.PictureI {
 		if a.hasFlow {
+			a.resolve()
 			activity, known = a.flow, a.flowKnown
 		}
 	} else {
@@ -125,7 +129,31 @@ func (a *Auto) Score(g *grid.Grid, t m2vsyntax.PictureCodingType, pts int64) (sc
 func (a *Auto) anchor(pts int64) {
 	a.forward, a.backward = a.backward, pts
 	a.anchors = min(a.anchors+1, 2)
-	a.hasFlow, a.flow, a.flowKnown = false, 0, false
+	a.hasFlow, a.flow, a.flowKnown, a.deferred = false, 0, false, nil
+}
+
+// Defer records a reference picture without lost macroblocks, of the given
+// picture_coding_type and presentation time stamp, as Score records it, but
+// without its grid: flow, for a P picture, computes its activity when an I
+// picture needs it, which Score would have returned for it. flow is called
+// at most once per copy of the Auto and must not depend on anything that
+// changes.
+func (a *Auto) Defer(t m2vsyntax.PictureCodingType, pts int64, flow func() (activity int64, known bool)) {
+	if t != m2vsyntax.PictureI && t != m2vsyntax.PictureP {
+		return
+	}
+	a.anchor(pts)
+	if a.hasFlow = t == m2vsyntax.PictureP; a.hasFlow {
+		a.deferred = flow
+	}
+}
+
+// resolve computes the activity that Defer left open.
+func (a *Auto) resolve() {
+	if a.deferred != nil {
+		a.flow, a.flowKnown = a.deferred()
+		a.deferred = nil
+	}
 }
 
 // references returns the distances of a B picture presented at pts from the

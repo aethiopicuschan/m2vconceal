@@ -673,3 +673,48 @@ func BenchmarkEstimateFrame(b *testing.B) {
 		})
 	}
 }
+
+func TestEstimateFrame_QuietPath(t *testing.T) {
+	t.Parallel()
+
+	// Intact pictures in front of damage, so that the quiet path keeps the
+	// frames of reference pictures that model B then needs.
+	const width, height = 9, 6
+	shots := []shot{
+		{t: m2vsyntax.PictureI, frame: 0, dts: -1},
+		{t: m2vsyntax.PictureP, frame: 3, dts: 0, mb: drift},
+		{t: m2vsyntax.PictureB, frame: 1, dts: -1},
+		{t: m2vsyntax.PictureB, frame: 2, dts: -1},
+		{t: m2vsyntax.PictureP, frame: 6, dts: 3, lost: []int{1}, mb: drift},
+		{t: m2vsyntax.PictureB, frame: 4, dts: -1},
+		{t: m2vsyntax.PictureI, frame: 9, dts: 6},
+		{t: m2vsyntax.PictureB, frame: 7, dts: -1, lost: []int{4}},
+		{t: m2vsyntax.PictureP, frame: 12, dts: 9, mb: drift},
+		{t: m2vsyntax.PictureB, frame: 10, dts: -1},
+		{t: m2vsyntax.PictureP, frame: 15, dts: 12, lost: []int{0, 5}},
+	}
+	var frames []*m2vconceal.Frame
+	for i := range shots {
+		frames = append(frames, fits(width, height, uint64(i+1)))
+	}
+	for _, m := range []model{plainB, recurrentB} {
+		t.Run(strconv.Itoa(m.channels), func(t *testing.T) {
+			t.Parallel()
+
+			thorough := recurrent.estimatorB(m)
+			m2vconceal.SetThorough(thorough, true)
+			want, err := estimateFrames(thorough, width, height, shots, frames)
+			require.NoError(t, err)
+			got, err := estimateFrames(recurrent.estimatorB(m), width, height, shots, frames)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+			ran := 0
+			for _, r := range got {
+				if r.Model == m2vconceal.ModelB && r.Visible.Values != nil {
+					ran++
+				}
+			}
+			assert.Positive(t, ran, "model B ran")
+		})
+	}
+}

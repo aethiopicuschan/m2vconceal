@@ -217,3 +217,13 @@ func rows(width int, height int, set ...int) (values []float32) {
 	}
 	return
 }
+
+// dense returns the values of m, zeros for a map without values (a picture
+// without damage).
+func dense(m m2vconceal.Map) (values []float32) {
+	values = m.Values
+	if values == nil {
+		values = make([]float32, m.Width*m.Height)
+	}
+	return
+}

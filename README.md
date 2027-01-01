@@ -54,10 +54,13 @@ for _, pic := range picturesInDecodeOrder {
 }
 ```
 
-- `Result.Visible` is the estimated probability, per macroblock, that it looks visibly broken after FFmpeg's concealment (mean absolute luminance difference from the undamaged stream above 8). It is 0 outside `Result.Reach`, the macroblocks the damage can reach at all; `Result.Lost` marks the macroblocks no intact slice covers. The maps are fresh for every picture.
+- `Result.Visible` is the estimated probability, per macroblock, that it looks visibly broken after FFmpeg's concealment (mean absolute luminance difference from the undamaged stream above 8). It is 0 outside `Result.Reach`, the macroblocks the damage can reach at all; `Result.Lost` marks the macroblocks no intact slice covers. The maps are fresh for every picture. A picture without damage gets maps without values (`Values` is nil); `At`, `Mask` and `Coverage` treat them as zeros.
 - `Estimate` leaves the estimator unchanged when it returns `ErrUnsupported` (field pictures, 4:2:2 and so on) or `ErrInvalidPicture`. Pass such pictures, and pictures whose picture header cannot be parsed, to `Skip` with `AnchorYes`, `AnchorNo` or `AnchorUnknown`, so that a reference picture of unknown content is tracked as broken. Do not pass pictures the decoder never decodes, such as those before the first sequence header or those lost entirely: the estimator notices a lost reference picture from the time stamps of the pictures after it. Call `Reset` once at a real discontinuity, before the first picture after it: after a splice, or after a part of the stream you do not pass because you cannot assess it. Start a new stream with a new `Estimator`, so that the leading B pictures of an open group of pictures at its start are treated as not displayed.
 - `WithParallelism(n)` runs the network in `n` row bands on worker goroutines. An `Estimator` is not safe for concurrent use; use one per stream.
 - `Result.Model` tells which model produced `Visible` and `Result.Threshold` its operating point; use `r.Visible.Mask(r.Threshold)` when you mix models. `Estimator.Threshold()` is that of model A.
+- Pass pictures you know to be intact (no slice lost or cut out) to `EstimateIntact`. It gives the same results as `Estimate`, but while no damage can reach the picture (`Tracking()` is false) it does not parse it: in `BenchmarkUndamaged`, an undamaged picture of 1440x1080 takes about 0.02 ms, against 0.26 ms with `Estimate` and 0.97 ms with v0.1.0.
+- If you repair a damaged reference picture otherwise than by trimming it (freezing it, or filling its lost macroblocks with copies), call `Repaired` right after it, so that the pictures predicted from it are estimated as predicted from the repaired picture. To decide after looking ahead, `Save` a checkpoint right after the picture and `Restore` it once you have decided.
+- Model A sees only the bitstream, so it cannot tell when FFmpeg conceals a heavily damaged I picture from the surrounding pixels (after a change of scene), which looks broken. Do not rely on an estimate of no visible damage for an I picture that lost more than half of its macroblocks; see the package documentation.
 
 ### With decoded frames (model B)
 
@@ -83,7 +86,7 @@ if e.TakesFrames() {
 - The estimator copies the frames of reference pictures (about 7 MB at 1440x1080) and never keeps yours.
 - Model B learned FFmpeg's concealment (libavcodec MPEG-2, default error concealment); frames from other decoders are out of its training distribution.
 
-The package documentation describes in detail what to pass in each case, including how a repair tool such as tsfixer maps its assessment of a stream to `Picture`, `Skip` and `Reset`.
+The package documentation describes in detail what to pass in each case, including how a repair tool such as tsfixer maps its assessment of a stream to `Picture`, `Skip`, `Reset`, `EstimateIntact` and `Repaired`.
 
 ## Design overview
 
@@ -116,11 +119,11 @@ For every picture the estimator returns a map with one value per macroblock:
 - an estimate of visible breakage between 0 and 1, which a threshold turns into a mask,
 - the macroblocks lost in the picture itself.
 
-Pictures without own loss and without propagated damage are skipped and return zero.
+Pictures without own loss and without propagated damage are skipped and return zero (maps without values).
 
 ### What "visible" means
 
-The training labels are the difference between decoding the undamaged recording and decoding the damaged one after tsfixer's `trim` mode, with FFmpeg's (libavcodec) default error concealment at a pinned version. The estimate therefore describes how damage looks with that decoder and that repair. Other decoders conceal differently, and other repair modes (for example motion vector repair or freezing) change the picture again.
+The training labels are the difference between decoding the undamaged recording and decoding the damaged one after tsfixer's `trim` mode, with FFmpeg's (libavcodec) default error concealment at a pinned version. The estimate therefore describes how damage looks with that decoder and that repair. Other decoders conceal differently. Other repair modes (for example motion vector repair or freezing) change the picture again; `Repaired` lets the estimator follow them as far as the tracking of the damage goes, but the model has not seen what they look like.
 
 ### Baselines
 

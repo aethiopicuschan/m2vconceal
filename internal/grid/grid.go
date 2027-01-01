@@ -118,15 +118,23 @@ var slices = sync.Pool{New: func() any { return new(m2vsyntax.Slice) }}
 // intact, or whose row is out of range only leave their macroblocks lost.
 // Where slices overlap, the earlier one wins.
 func Build(in Input) (g Grid, err error) {
-	if err = check(in); err != nil {
+	err = BuildInto(&g, in)
+	return
+}
+
+// BuildInto is Build into g, reusing the buffers of g, so that building
+// grids of one size does not allocate. What g held before is lost, also
+// when it returns an error.
+func BuildInto(g *Grid, in Input) (err error) {
+	if err = Check(in); err != nil {
 		return
 	}
 	width, height := in.Syntax.MBWidth, in.MBHeight
-	g = Grid{
+	*g = Grid{
 		Width:     width,
 		Height:    height,
-		MBs:       make([]MB, width*height),
-		Quantiser: make([]uint8, height),
+		MBs:       resize(g.MBs, width*height),
+		Quantiser: resize(g.Quantiser, height),
 	}
 	for i := range g.MBs {
 		g.MBs[i].Lost = true
@@ -156,8 +164,20 @@ func Build(in Input) (g Grid, err error) {
 	return
 }
 
-// check returns an error if the picture is out of the scope of Build.
-func check(in Input) (err error) {
+// resize returns s with length n and all elements zero, reallocated if its
+// capacity is smaller.
+func resize[T any](s []T, n int) (out []T) {
+	if cap(s) < n {
+		s = make([]T, n)
+	}
+	out = s[:n]
+	clear(out)
+	return
+}
+
+// Check returns the error of Build for a picture out of the scope of Build,
+// nil for one that Build takes. It does not look at the slices.
+func Check(in Input) (err error) {
 	p := &in.Syntax
 	var detail string
 	switch {

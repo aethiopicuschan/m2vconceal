@@ -23,3 +23,9 @@ func WithEmbedded(fsys fs.FS) (o Option) {
 	}
 	return
 }
+
+// SetThorough turns the quiet path of Estimate off (on) or back on, for the
+// tests that compare the two paths.
+func SetThorough(e *Estimator, on bool) {
+	e.thorough = on
+}

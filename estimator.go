@@ -66,6 +66,11 @@ type Estimator struct {
 	tracker *state.Tracker
 	// index is Result.Index of the next picture.
 	index int
+	// grid holds the macroblocks of the picture of a call, reused.
+	grid grid.Grid
+	// thorough turns the quiet path of estimate off, for the tests that
+	// compare the two paths.
+	thorough bool
 	// slices, x, s, mask and values are buffers reused from picture to
 	// picture: the slices for grid.Build, the channels and scalars of
 	// model A (all of feature schema 1), its mask, and the values of a
@@ -244,8 +249,12 @@ func (e *Estimator) Recurrent() (ok bool) {
 // a reference picture, rounded to half precision, become the values that the
 // tracking carries to the pictures predicted from it.
 //
-// Each call allocates the three maps of the Result and the per-macroblock
-// state of the tracking, about 0.5 MB for a picture of 1080 lines.
+// A picture that the damage cannot reach (see Tracking) is noted without
+// allocating, and its maps have no values (see Map). For other pictures,
+// each call allocates the per-macroblock output of the tracking, about 0.2
+// MB for a picture of 1080 lines, and, if the picture has damage, the three
+// maps of the Result. A picture known to be intact costs less still with
+// EstimateIntact, which does not parse it.
 func (e *Estimator) Estimate(p *Picture) (r Result, err error) {
 	r, err = e.estimate(p, nil)
 	return
@@ -285,67 +294,78 @@ func (e *Estimator) estimate(p *Picture, f *Frame) (r Result, err error) {
 	for _, s := range p.Slices {
 		e.slices = append(e.slices, grid.Slice(s))
 	}
-	g, err := grid.Build(grid.Input{Syntax: p.Syntax, MBHeight: p.MBHeight, Slices: e.slices})
+	g := &e.grid
+	err = grid.BuildInto(g, grid.Input{Syntax: p.Syntax, MBHeight: p.MBHeight, Slices: e.slices})
 	// The buffer must not keep the caller's data alive.
 	clear(e.slices)
 	if err != nil {
 		return
 	}
 	t := p.Syntax.CodingType
-	score, activity, known := e.auto.Score(&g, t, p.PTS)
-	o := e.tracker.Step(state.Picture{
-		Grid:          &g,
+	sp := state.Picture{
+		Grid:          g,
 		CodingType:    t,
 		TopFieldFirst: p.TopFieldFirst,
 		PTS:           p.PTS,
 		DTS:           p.DTS,
 		FramePeriod:   p.FramePeriod,
-		Score:         score,
-	})
+	}
 	r = Result{
 		Index:             e.index,
 		CodingType:        t,
 		TemporalReference: p.TemporalReference,
 		PTS:               p.PTS,
-		Displayed:         o.Displayed,
-		Visible:           newMap(g.Width, g.Height),
-		Lost:              newMap(g.Width, g.Height),
-		Reach:             newMap(g.Width, g.Height),
+		Visible:           Map{Width: g.Width, Height: g.Height},
+		Lost:              Map{Width: g.Width, Height: g.Height},
+		Reach:             Map{Width: g.Width, Height: g.Height},
 		Model:             ModelA,
 		Threshold:         e.a.threshold,
 	}
+	if !e.thorough && e.tracker.Quiet(sp) {
+		// The damage reaches nothing: only the reference pictures and the
+		// activity change. B pictures leave the activity alone.
+		if t != m2vsyntax.PictureB {
+			e.auto.Score(g, t, p.PTS)
+		}
+		r.Displayed = e.tracker.StepQuiet(sp)
+		e.index++
+		e.frameOf(&r, f, g)
+		e.frame = pixel.Frame{}
+		return
+	}
+	score, activity, known := e.auto.Score(g, t, p.PTS)
+	sp.Score = score
+	o := e.tracker.Step(sp)
+	r.Displayed = o.Displayed
 	e.index++
 	net := &e.a
-	var a1, a2 *pixel.Frame
-	if e.b != nil && f != nil && o.Displayed {
-		e.frame = f.pixelFrame()
-		defer func() {
-			e.frame = pixel.Frame{}
-		}()
-		// The frame of a reference picture is kept whether or not the
-		// picture is damaged: the pictures predicted from it need it. The
-		// frames of its anchors stay those before it.
-		e.tracker.SetFrame(&e.frame)
-		a1, a2 = e.tracker.Frames()
-		if pixel.Ready(&e.frame, a1, a2, g.Width, g.Height) {
-			net = e.b
-			r.Model, r.Threshold = ModelB, e.b.threshold
-		}
+	a1, a2 := e.frameOf(&r, f, g)
+	if r.Model == ModelB {
+		net = e.b
 	}
+	defer func() {
+		e.frame = pixel.Frame{}
+	}()
 	n := g.Width * g.Height
 	e.mask = grow(e.mask, n)
 	damaged := false
 	for i := range n {
-		r.Lost.Values[i] = flag(o.Lost[i])
-		r.Reach.Values[i] = flag(o.Reach[i])
 		e.mask[i] = o.Lost[i] || o.Reach[i]
 		damaged = damaged || e.mask[i]
 	}
-	if !o.Displayed || !damaged {
+	if !damaged {
+		return
+	}
+	r.Visible, r.Lost, r.Reach = newMap(g.Width, g.Height), newMap(g.Width, g.Height), newMap(g.Width, g.Height)
+	for i := range n {
+		r.Lost.Values[i] = flag(o.Lost[i])
+		r.Reach.Values[i] = flag(o.Reach[i])
+	}
+	if !o.Displayed {
 		return
 	}
 	e.x = grow(e.x, feature.Channels*n)
-	if err = feature.Compute(&g, &o, feature.Picture{CodingType: t, Activity: activity, ActivityKnown: known}, e.x, e.s[:]); err != nil {
+	if err = feature.Compute(g, &o, feature.Picture{CodingType: t, Activity: activity, ActivityKnown: known}, e.x, e.s[:]); err != nil {
 		return
 	}
 	x, s := e.x, e.s[:]
@@ -375,6 +395,27 @@ func (e *Estimator) estimate(p *Picture, f *Frame) (r Result, err error) {
 			e.values[i] = f16.Round(v)
 		}
 		e.tracker.SetValues(e.values)
+	}
+	return
+}
+
+// frameOf takes the frame f of the picture of g that the tracker just
+// stepped, nil for none, if the Estimator has model B and the picture is
+// displayed: it keeps a copy of it if the picture is a reference picture,
+// the pictures predicted from it need it, and sets the model of r to model
+// B if model B can run. It returns the frames of the anchors of the
+// picture then, and leaves f in e.frame, which the caller clears.
+func (e *Estimator) frameOf(r *Result, f *Frame, g *grid.Grid) (a1 *pixel.Frame, a2 *pixel.Frame) {
+	if e.b == nil || f == nil || !r.Displayed {
+		return
+	}
+	e.frame = f.pixelFrame()
+	// The frame of a reference picture is kept whether or not the picture
+	// is damaged. The frames of its anchors stay those before it.
+	e.tracker.SetFrame(&e.frame)
+	a1, a2 = e.tracker.Frames()
+	if pixel.Ready(&e.frame, a1, a2, g.Width, g.Height) {
+		r.Model, r.Threshold = ModelB, e.b.threshold
 	}
 	return
 }
