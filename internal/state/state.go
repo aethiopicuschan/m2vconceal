@@ -170,6 +170,13 @@ type slot struct {
 	// value is the value of every macroblock: what SetValues set, or else
 	// reach as 0 or 1.
 	value []float32
+	// moved reports that the caller filled its lost macroblocks with moved
+	// copies (Repair with RepairMove), which zeroed their values. source
+	// then holds the values from before: what the concealment of a lost
+	// macroblock of a later picture takes at the same position. Its buffer
+	// is reused while moved is false.
+	moved  bool
+	source []float32
 	// frame is the buffer of the decoded frame of the picture, owned by
 	// the slot and reused; nil until the slot first needs one. hasFrame
 	// reports that it holds the frame of the picture.
@@ -447,6 +454,10 @@ func (t *Tracker) conceal(p Picture, o *Output) {
 	}
 	for _, s := range sources[:count] {
 		usable := s.usable(g.Width, g.Height)
+		value := s.value
+		if s.moved {
+			value = s.source
+		}
 		o.SrcUnknown = o.SrcUnknown || !usable
 		for i := range o.SrcDamage {
 			if !usable {
@@ -458,7 +469,7 @@ func (t *Tracker) conceal(p Picture, o *Output) {
 			o.SrcIntra[i] += flag(s.intra[i])
 			o.SrcLost[i] += flag(s.lost[i])
 			o.SrcDamage[i] += flag(s.reach[i])
-			o.PropValue[i] += s.value[i]
+			o.PropValue[i] += value[i]
 		}
 	}
 	n := float32(count)
@@ -579,6 +590,7 @@ func (t *Tracker) store(p Picture, width int, height int, mbs []grid.MB, o *Outp
 		intra:  resize(dropped.intra, n),
 		lost:   resize(dropped.lost, n),
 		value:  resize(dropped.value, n),
+		source: dropped.source,
 		frame:  t.take(&dropped),
 	}
 	if o != nil {

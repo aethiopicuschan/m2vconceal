@@ -107,6 +107,7 @@ func (s *slot) clone() (c slot) {
 	c.intra = clone(s.intra)
 	c.lost = clone(s.lost)
 	c.value = clone(s.value)
+	c.source = clone(s.source)
 	c.frame, c.hasFrame = nil, false
 	if s.hasFrame {
 		c.setFrame(s.frame)

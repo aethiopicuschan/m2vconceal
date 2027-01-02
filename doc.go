@@ -162,6 +162,13 @@
 // pictures predicted from it are estimated as predicted from the repaired
 // picture. The result of the repaired picture itself stays the estimate for
 // trimming, which the model knows; the model never saw a repaired picture.
+// The pictures behind it are still trimmed, and FFmpeg conceals their own
+// lost macroblocks with unmoved copies of the reference pictures, or an
+// unmoved average of both for a B picture, which shows moving content twice
+// however well the reference pictures were repaired. A repair with moved
+// copies (RepairMove) therefore changes the estimates of the macroblocks
+// predicted from the repaired ones, and not those of lost macroblocks
+// behind it, which stay as after trimming.
 //
 // A caller that decides how to repair a picture only after estimating the
 // pictures behind it, as tsfixer does, saves a Checkpoint right after the

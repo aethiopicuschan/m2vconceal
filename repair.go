@@ -73,14 +73,32 @@ func (r Repair) String() (s string) {
 //     reaches all of their macroblocks that are not intra coded. This is
 //     what a decoder shows if the pictures behind a frozen one are not
 //     replaced as well; a caller that replaces them up to the next intact I
-//     picture, as tsfixer's freeze does, may ignore their estimates.
+//     picture, as tsfixer's freeze does, may ignore their estimates. Their
+//     own lost macroblocks are concealed from the frozen content, with its
+//     values, as after the loss of a whole reference picture; most are
+//     estimated more visible than after trimming, but some less.
 //   - RepairCopy: nothing changes (see RepairCopy).
 //   - RepairMove: the damage still reaches what is predicted from the lost
 //     macroblocks, which differ from the undamaged stream, but the
 //     estimates of visible damage that the Estimator carries on from them
-//     (see Recurrent) become 0: the Estimator takes the caller's word that
-//     the moved copies hide the damage. This only has an effect with a
-//     recurrent model, as the embedded ones are.
+//     to the macroblocks predicted from them (see Recurrent) become 0: the
+//     Estimator takes the caller's word that the moved copies hide the
+//     damage. The lost macroblocks of the pictures behind it keep the
+//     estimates from before the repair, as after trimming: FFmpeg conceals
+//     them with unmoved copies (a P picture) or an unmoved average of both
+//     reference pictures (a B picture), which shows moving content twice
+//     whatever the reference picture holds there, and the model learned
+//     how that looks only from unrepaired reference pictures (up to
+//     v0.2.0, they took the values 0 as well, and a B picture that lost
+//     most of its macroblocks behind a moved picture was estimated to show
+//     no visible damage). The lower values still reach the reference
+//     pictures predicted from the repaired one, and from these a lost
+//     macroblock takes its values, so a B picture between them may be
+//     estimated lower than after trimming: on four recordings with light
+//     damage, moving every damaged reference picture left 5 of 1050
+//     damaged B pictures without a visible macroblock that had 1 to 16
+//     after trimming. This only has an effect with a recurrent model, as
+//     the embedded ones are.
 //
 // A caller that decides how to repair a picture only after estimating the
 // pictures behind it saves a Checkpoint right after the picture (Save),

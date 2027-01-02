@@ -35,9 +35,16 @@ const (
 //     takes: the decoder shows the older picture where this one should
 //     be. An unknown older picture leaves it unknown.
 //   - RepairCopy: nothing changes (see RepairCopy).
-//   - RepairMove: the values of its lost macroblocks become 0. They still
-//     differ from the undamaged stream, so the damage reaches what is
-//     predicted from them as before, but they carry no visible damage on.
+//   - RepairMove: the values of its lost macroblocks become 0 for the
+//     macroblocks predicted from them. They still differ from the
+//     undamaged stream, so the damage reaches those as before, but they
+//     carry no visible damage on. The concealment of a lost macroblock of
+//     a later picture keeps the values from before (Output.PropValue of a
+//     lost macroblock): FFmpeg conceals it with unmoved copies (a P
+//     picture) or an unmoved average of both reference pictures (a B
+//     picture), which shows moving content twice whether the reference
+//     picture was repaired or not, and the models learned how that looks
+//     only from the values of unrepaired reference pictures.
 //
 // An unknown repair changes nothing and reports false.
 func (t *Tracker) Repair(r Repair) (ok bool) {
@@ -65,6 +72,8 @@ func (t *Tracker) Repair(r Repair) (ok bool) {
 			intra:    clone(older.intra),
 			lost:     clone(older.lost),
 			value:    clone(older.value),
+			moved:    older.moved,
+			source:   clone(older.source),
 			frame:    t.newer.frame,
 			deferred: older.deferred,
 		}
@@ -72,6 +81,9 @@ func (t *Tracker) Repair(r Repair) (ok bool) {
 			t.newer.setFrame(older.frame)
 		}
 	case RepairMove:
+		newer := &t.newer
+		newer.moved = true
+		newer.source = append(newer.source[:0], newer.value...)
 		for i, lost := range t.newer.lost {
 			if lost {
 				t.newer.value[i] = 0

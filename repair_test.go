@@ -95,6 +95,32 @@ func TestRepaired_Move(t *testing.T) {
 	assert.NotEqual(t, want[2].Visible, got[2].Visible)
 }
 
+func TestRepaired_MoveLost(t *testing.T) {
+	t.Parallel()
+
+	// The pictures behind a moved one conceal their own lost macroblocks
+	// from it as after trimming, so a B and a P picture that lost rows 1
+	// to 3, whose intact row 0 the damage does not reach, are estimated as
+	// without the repair, and not as invisible.
+	lostB := shot{t: m2vsyntax.PictureB, frame: 1, dts: -1, lost: []int{1, 2, 3}}
+	lostP := shot{t: m2vsyntax.PictureP, frame: 6, dts: 3, lost: []int{1, 2, 3}}
+	for _, m := range []model{plain, recurrent} {
+		t.Run(strconv.Itoa(m.channels), func(t *testing.T) {
+			t.Parallel()
+
+			want := estimateSmall(t, m.estimator(), repairI, repairP, lostB, lostP)
+			e := m.estimator()
+			got := estimateSmall(t, e, repairI, repairP)
+			require.NoError(t, e.Repaired(m2vconceal.RepairMove))
+			got = append(got, estimateSmall(t, e, lostB, lostP)...)
+			assert.Equal(t, want, got)
+			for i, r := range want[2:] {
+				assert.NotZero(t, r.Visible.At(0, 3), "visible damage of picture %d", i+2)
+			}
+		})
+	}
+}
+
 func TestRepaired_Errors(t *testing.T) {
 	t.Parallel()
 

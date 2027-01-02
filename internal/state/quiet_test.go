@@ -148,12 +148,17 @@ func TestRepair(t *testing.T) {
 		reach  []bool
 		value  []float32
 		misref bool
+		// lostP and lostB are PropValue of the lost macroblock of a P
+		// picture behind the repaired one and of a B picture between it
+		// and the I picture in front of it.
+		lostP float32
+		lostB float32
 		// frame is the first sample of the frame of the repaired picture.
 		frame int
 	}{
-		{name: "trim", repair: state.RepairTrim, reach: []bool{false, true}, value: []float32{0, 0.75}, frame: 20},
-		{name: "copy", repair: state.RepairCopy, reach: []bool{false, true}, value: []float32{0, 0.75}, frame: 20},
-		{name: "move", repair: state.RepairMove, reach: []bool{false, true}, value: []float32{0, 0}, frame: 20},
+		{name: "trim", repair: state.RepairTrim, reach: []bool{false, true}, value: []float32{0, 0.75}, lostP: 0.75, lostB: 0.375, frame: 20},
+		{name: "copy", repair: state.RepairCopy, reach: []bool{false, true}, value: []float32{0, 0.75}, lostP: 0.75, lostB: 0.375, frame: 20},
+		{name: "move", repair: state.RepairMove, reach: []bool{false, true}, value: []float32{0, 0}, lostP: 0.75, lostB: 0.375, frame: 20},
 		{name: "freeze", repair: state.RepairFreeze, reach: []bool{true, true}, value: []float32{1, 1}, misref: true, frame: 10},
 	}
 	for _, tc := range testcases {
@@ -169,6 +174,7 @@ func TestRepair(t *testing.T) {
 			require.True(t, tracker.Repair(tc.repair))
 			assert.False(t, tracker.Repair(tc.repair), "twice")
 			assert.False(t, tracker.SetValues([]float32{0, 0}), "values after the repair")
+			saved := tracker.Clone()
 
 			p := picture(m2vsyntax.PictureP, 6)
 			p.DTS = at(3)
@@ -178,8 +184,45 @@ func TestRepair(t *testing.T) {
 			assert.Equal(t, [2]bool{tc.misref, false}, o.Misref)
 			a1, _ := tracker.Frames()
 			assert.Equal(t, tc.frame, sample(a1))
+
+			// The concealment of lost macroblocks behind the repaired
+			// picture, in a clone and in the tracker that it was cloned
+			// from.
+			for _, tracker := range []*state.Tracker{saved.Clone(), saved} {
+				b := picture(m2vsyntax.PictureB, 1)
+				b.Grid = newGrid(2, 1, stillBoth, lost)
+				o = tracker.Step(b)
+				assert.Equal(t, tc.lostB, o.PropValue[1], "B picture")
+				p = damaged(6)
+				p.DTS = at(3)
+				o = tracker.Step(p)
+				assert.Equal(t, tc.lostP, o.PropValue[1], "P picture")
+			}
 		})
 	}
+}
+
+func TestRepair_MoveReused(t *testing.T) {
+	t.Parallel()
+
+	// A reference picture stored into the buffers of a moved one is not
+	// moved: its lost macroblocks carry its own values on.
+	tracker := state.New()
+	tracker.Step(picture(m2vsyntax.PictureI, 0))
+	tracker.Step(damaged(3))
+	require.True(t, tracker.SetValues([]float32{0, 0.75}))
+	require.True(t, tracker.Repair(state.RepairMove))
+	p := damaged(6)
+	p.DTS = at(3)
+	tracker.Step(p)
+	p = damaged(9)
+	p.DTS = at(6)
+	tracker.Step(p)
+	require.True(t, tracker.SetValues([]float32{0, 0.5}))
+	p = picture(m2vsyntax.PictureP, 12)
+	p.DTS = at(9)
+	o := tracker.Step(p)
+	assert.Equal(t, []float32{0, 0.5}, o.PropValue)
 }
 
 func TestRepair_Refused(t *testing.T) {
